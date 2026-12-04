@@ -74,9 +74,6 @@ func (m model) beginCrashUpload(err error) (tea.Model, tea.Cmd) {
 	m.err = err
 	m.state = stateUploading
 	appendCrashLog(m.crashLogPath, "INSTALLATION FAILED: "+sanitizeCrashLogText(err.Error(), m.masterPhrase, m.wifiPass))
-	for _, line := range m.logs {
-		appendCrashLog(m.crashLogPath, sanitizeCrashLogText(line, m.masterPhrase, m.wifiPass))
-	}
 	return m, m.crashUploadCmd()
 }
 

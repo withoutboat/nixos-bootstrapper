@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 24 (Refresh nested deployment flake inputs before disk changes)"
+var BuildDate = "version 25 (Update only first-party flake inputs)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -638,25 +638,19 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 	}
 }
 
-func deploymentFlakeUpdateArgs() []string {
-	// Refresh the complete root lock graph, including currently locked inputs.
-	return []string{"flake", "update"}
-}
-
-func deploymentNestedFlakeUpdateArgs() []string {
-	// Explicitly refresh nix-neovim as an input nested under nix-home.
-	// This prevents a stale nested lock entry from keeping the old Copilot
-	// plugin source even after the root flake has been refreshed.
-	return []string{"flake", "update", "nix-home/nix-neovim"}
+func deploymentFlakeUpdateCommands() [][]string {
+	// Always refresh our own repositories, but keep third-party inputs pinned
+	// so unrelated package versions and derivation hashes remain stable.
+	return [][]string{
+		{"flake", "update", "--refresh", "nix-home"},
+		{"flake", "update", "--refresh", "nix-home/nix-neovim", "nix-home/nix-hyprland"},
+	}
 }
 
 func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
 	var output strings.Builder
 
-	for _, args := range [][]string{
-		deploymentFlakeUpdateArgs(),
-		deploymentNestedFlakeUpdateArgs(),
-	} {
+	for _, args := range deploymentFlakeUpdateCommands() {
 		cmd := exec.Command("nix", args...)
 		cmd.Dir = repoDir
 		out, err := cmd.CombinedOutput()
@@ -702,7 +696,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs before disk partitioning: %v\nOutput: %s", err, string(out))}
 			}
-			appendCrashLog(m.crashLogPath, "✅ Root and nested nix-home/nix-neovim flake inputs refreshed.")
+			appendCrashLog(m.crashLogPath, "✅ First-party nix-home, nix-neovim and nix-hyprland inputs refreshed; third-party lock entries preserved.")
 
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {

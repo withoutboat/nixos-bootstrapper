@@ -612,12 +612,16 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 	}
 }
 
-func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
-	cmd := exec.Command(
-		"nix", "flake", "lock",
+func deploymentFlakeUpdateArgs() []string {
+	return []string{
+		"flake", "lock",
 		"--update-input", "nix-home",
 		"--update-input", "nix-home/nix-neovim",
-	)
+	}
+}
+
+func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
+	cmd := exec.Command("nix", deploymentFlakeUpdateArgs()...)
 	cmd.Dir = repoDir
 	return cmd.CombinedOutput()
 }

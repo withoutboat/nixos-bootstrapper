@@ -832,7 +832,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err := cmd.Start(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
-			m.addLog("🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
+			appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
 			passFile := "/tmp/luks-temp-pass"
 			_ = os.WriteFile(passFile, []byte(m.masterPhrase), 0600)
 			enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFile, "/dev/disk/by-partlabel/disk-main-luks")
@@ -845,7 +845,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				}
 				return errMsg{err: fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %s", enrollLog)}
 			}
-			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
+			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			msgChan := make(chan tea.Msg)
 			go func(ch chan tea.Msg, homeDir string, bDir string) {
 				scanner := bufio.NewScanner(stdout)
@@ -856,7 +856,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					ch <- errMsg{err: fmt.Errorf("nixos-install deployment broke: %v", err)}
 					return
 				}
-				m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
+				ch <- logMsg("⏳ Awaiting YubiKey touch to generate U2F mapping...")
 				out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
 				trimmedOut := bytes.TrimSpace(out)
 				switch {
@@ -888,7 +888,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					ch <- errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings verification failed: content mismatch")}
 					return
 				}
-				m.addLog("✅ U2F mapping generated and verified successfully.")
+				ch <- logMsg("✅ U2F mapping generated and verified successfully.")
 				_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
 				_ = exec.Command("rm", "-rf", bDir).Run()
 				if m.nixCoreDir != "" {

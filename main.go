@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 22 (Preserve Wi-Fi credentials on hot reload)"
+var BuildDate = "version 23 (Refresh deployment flake inputs)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -612,6 +612,20 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 	}
 }
 
+func deploymentFlakeUpdateArgs() []string {
+	return []string{
+		"flake", "lock",
+		"--update-input", "nix-home",
+		"--update-input", "nix-home/nix-neovim",
+	}
+}
+
+func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
+	cmd := exec.Command("nix", deploymentFlakeUpdateArgs()...)
+	cmd.Dir = repoDir
+	return cmd.CombinedOutput()
+}
+
 func (m *model) runStep(stepIdx int) tea.Cmd {
 	return func() tea.Msg {
 		switch stepIdx {
@@ -802,6 +816,12 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if out, err := exec.Command("cp", filepath.Join("/mnt/etc/nixos", "configuration.nix"), hostPaths.Configuration).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
+
+			appendCrashLog(m.crashLogPath, "🔄 Refreshing nix-home and nix-neovim flake inputs...")
+			if out, err := refreshDeploymentFlakeInputs(nixCoreDir); err != nil {
+				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs: %v\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, "✅ Refreshed nix-home and nix-neovim revisions in nix-core/flake.lock.")
 
 			buildDir, err := os.MkdirTemp("/tmp", "nix-build-flake-*")
 			if err != nil {

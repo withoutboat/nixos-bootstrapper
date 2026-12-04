@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 23 (Refresh deployment flake inputs)"
+var BuildDate = "version 24 (Refresh nested deployment flake inputs before disk changes)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -697,6 +697,13 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
 			}
+			appendCrashLog(m.crashLogPath, "🔄 Resolving deployment flake inputs before any destructive disk operation...")
+			if out, err := refreshDeploymentFlakeInputs(repoDir); err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs before disk partitioning: %v\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, "✅ Root and nested nix-home/nix-neovim flake inputs refreshed.")
+
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {
 				_ = os.RemoveAll(tempDir)
@@ -862,12 +869,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if out, err := exec.Command("cp", filepath.Join("/mnt/etc/nixos", "configuration.nix"), hostPaths.Configuration).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
-
-			appendCrashLog(m.crashLogPath, "🔄 Updating all deployment flake inputs (full flake.lock graph)...")
-			if out, err := refreshDeploymentFlakeInputs(nixCoreDir); err != nil {
-				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs: %v\nOutput: %s", err, string(out))}
-			}
-			appendCrashLog(m.crashLogPath, "✅ Updated all root and transitive flake inputs in nix-core/flake.lock.")
 
 			buildDir, err := os.MkdirTemp("/tmp", "nix-build-flake-*")
 			if err != nil {

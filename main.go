@@ -55,9 +55,6 @@ type installStep struct {
 	log  string
 }
 
-type Config struct {
-	Hosts []string `json:"hosts"`
-}
 
 type runtimeSpec struct {
 	username   string
@@ -96,6 +93,7 @@ type model struct {
 	msgChan       chan tea.Msg
 	shouldRestart bool
 	newBinaryPath string
+	nixCoreDir    string
 }
 
 type stepCompleteMsg int
@@ -105,32 +103,20 @@ type errMsg struct{ err error }
 type installStartedMsg struct{ ch chan tea.Msg }
 type triggerRestartMsg struct{ binaryPath string }
 
+type hostsLoadedMsg struct {
+	repoDir string
+	hosts   []string
+}
+
 func initialModel() model {
 	ti := textinput.New()
 	ti.Placeholder = "Enter target username (e.g. vladimir)..."
 	ti.Focus()
 
-	availableHosts := []string{"pc-th"}
-
-	exePath, err := os.Executable()
-	if err == nil {
-		realPath, err := filepath.EvalSymlinks(exePath)
-		if err == nil {
-			exePath = realPath
-		}
-		configPath := filepath.Join(filepath.Dir(exePath), "hosts.json")
-		configFile, err := os.ReadFile(configPath)
-		if err == nil {
-			var cfg Config
-			if json.Unmarshal(configFile, &cfg) == nil && len(cfg.Hosts) > 0 {
-				availableHosts = cfg.Hosts
-			}
-		}
-	}
 
 	return model{
-		state:        stateSelectHost,
-		hosts:        availableHosts,
+		state:        stateSelectDisk,
+		hosts:        nil,
 		selectedHost: 0,
 		steps: []installStep{
 			{name: "Detect hardware storage & YubiKey presence", log: "Pending..."},
@@ -197,20 +183,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.selectedHost++
 				}
 			case "enter":
+				if len(m.hosts) == 0 || m.selectedHost < 0 || m.selectedHost >= len(m.hosts) {
+					m.err = fmt.Errorf("no valid hosts available from nix-core/hosts")
+					m.state = stateFailed
+					return m, nil
+				}
 				if err := validateHostName(m.hosts[m.selectedHost]); err != nil {
 					m.err = err
 					m.state = stateFailed
 					return m, nil
 				}
-				m.disks = getAvailableDisks()
-				if len(m.disks) == 0 {
-					m.err = fmt.Errorf("no suitable disks found for installation")
-					m.state = stateFailed
-					return m, nil
-				}
-				m.state = stateSelectDisk
-				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s. Awaiting disk selection...", m.hosts[m.selectedHost]))
-				return m, nil
+				m.state = stateDeploying
+				m.currentStep = 3
+				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s.", m.hosts[m.selectedHost]))
+				return m, m.runStep(3)
 			}
 		}
 
@@ -391,6 +377,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case installStartedMsg:
 			m.msgChan = msg.ch
 			return m, checkMsgChannel(m.msgChan)
+		case hostsLoadedMsg:
+			if len(msg.hosts) == 0 {
+				m.err = fmt.Errorf("nix-core/hosts contains no selectable host directories")
+				m.state = stateFailed
+				return m, nil
+			}
+			m.nixCoreDir = msg.repoDir
+			m.hosts = msg.hosts
+			m.selectedHost = 0
+			m.state = stateSelectHost
+			m.logs = append(m.logs, fmt.Sprintf("📦 Loaded %d host profiles from nix-core/hosts.", len(msg.hosts)))
+			return m, nil
 		case logMsg:
 			cleanLine := strings.TrimSpace(string(msg))
 			if cleanLine != "" {
@@ -664,7 +662,21 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					return errMsg{err: fmt.Errorf("wifi connection failed: %v\nOutput: %s", err, string(out))}
 				}
 			}
-			return stepCompleteMsg(stepIdx)
+			tempDir, err := os.MkdirTemp("/tmp", "nix-core-bootstrap-*")
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to create temporary nix-core directory: %v", err)}
+			}
+			repoDir := filepath.Join(tempDir, "nix-core")
+			if out, err := exec.Command("git", "clone", "--depth", "1", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
+			}
+			hosts, err := discoverHosts(repoDir)
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
+			}
+			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
 		case 3:
 			cmd := exec.Command("ykman", "list")
 			out, err := cmd.CombinedOutput()
@@ -729,8 +741,11 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			nixCoreDir := filepath.Join(userHomeDir, "nix-core")
 			nixHomeDir := filepath.Join(userHomeDir, "nix-home")
 			_ = exec.Command("mkdir", "-p", userHomeDir).Run()
-			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-core.git", nixCoreDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to clone nix-core: %v\nOutput: %s", err, string(out))}
+			if m.nixCoreDir == "" {
+				return errMsg{err: fmt.Errorf("nix-core repository is unavailable; host discovery must complete before deployment")}
+			}
+			if out, err := exec.Command("cp", "-a", m.nixCoreDir, nixCoreDir).CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to copy discovered nix-core repository: %v\nOutput: %s", err, string(out))}
 			}
 			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-home.git", nixHomeDir).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to clone nix-home: %v\nOutput: %s", err, string(out))}
@@ -931,6 +946,26 @@ func validateHostName(host string) error {
 		return fmt.Errorf("invalid host name %q", host)
 	}
 	return nil
+}
+
+func discoverHosts(repoDir string) ([]string, error) {
+	hostsDir := filepath.Join(repoDir, "hosts")
+	entries, err := os.ReadDir(hostsDir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", hostsDir, err)
+	}
+
+	hosts := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == "iso-installer" {
+			continue
+		}
+		if err := validateHostName(entry.Name()); err != nil {
+			continue
+		}
+		hosts = append(hosts, entry.Name())
+	}
+	return hosts, nil
 }
 
 type hostPaths struct {

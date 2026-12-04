@@ -436,7 +436,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			})
 		case yubiEnrollFinishedMsg:
 			if msg.err != nil {
-				return m, m.beginCrashUpload(fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %w", msg.err))
+				return m.beginCrashUpload(fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %w", msg.err))
 			}
 			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			m.addLog("✅ YubiKey enrolled to LUKS successfully.")

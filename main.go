@@ -639,15 +639,37 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 }
 
 func deploymentFlakeUpdateArgs() []string {
-	// Update every input in the root flake lock graph. This also refreshes
-	// transitive inputs and avoids maintaining a hand-picked input list.
+	// Refresh the complete root lock graph, including currently locked inputs.
 	return []string{"flake", "update"}
 }
 
+func deploymentNestedFlakeUpdateArgs() []string {
+	// Explicitly refresh nix-neovim as an input nested under nix-home.
+	// This prevents a stale nested lock entry from keeping the old Copilot
+	// plugin source even after the root flake has been refreshed.
+	return []string{"flake", "update", "nix-home/nix-neovim"}
+}
+
 func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
-	cmd := exec.Command("nix", deploymentFlakeUpdateArgs()...)
-	cmd.Dir = repoDir
-	return cmd.CombinedOutput()
+	var output strings.Builder
+
+	for _, args := range [][]string{
+		deploymentFlakeUpdateArgs(),
+		deploymentNestedFlakeUpdateArgs(),
+	} {
+		cmd := exec.Command("nix", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		output.WriteString("$ nix ")
+		output.WriteString(strings.Join(args[1:], " "))
+		output.WriteByte('\n')
+		output.Write(out)
+		if err != nil {
+			return []byte(output.String()), fmt.Errorf("nix %s: %w", strings.Join(args[1:], " "), err)
+		}
+	}
+
+	return []byte(output.String()), nil
 }
 
 func (m *model) runStep(stepIdx int) tea.Cmd {

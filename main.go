@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 25 (Update only first-party flake inputs)"
+var BuildDate = "version 26 (Preflight NixOS host outputs before disk operations)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -95,6 +96,7 @@ type model struct {
 	shouldRestart bool
 	newBinaryPath string
 	nixCoreDir       string
+	nixosConfigurations []string
 	crashLogPath     string
 	uploadURL        string
 	uploadErr        error
@@ -123,8 +125,9 @@ type uploadFinishedMsg struct {
 }
 
 type hostsLoadedMsg struct {
-	repoDir string
-	hosts   []string
+	repoDir              string
+	hosts                []string
+	nixosConfigurations []string
 }
 
 func initialModel(restored hotReloadState) model {
@@ -226,8 +229,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.state = stateFailed
 					return m, nil
 				}
-				if err := validateHostName(m.hosts[m.selectedHost]); err != nil {
+				selectedHost := m.hosts[m.selectedHost]
+				if err := validateHostName(selectedHost); err != nil {
 					m.err = err
+					m.state = stateFailed
+					return m, nil
+				}
+				if !containsString(m.nixosConfigurations, selectedHost) {
+					m.err = fmt.Errorf("host profile %q exists under nix-core/hosts but is not exported by flake.nix as nixosConfigurations.%s; target disk has not been modified", selectedHost, selectedHost)
 					m.state = stateFailed
 					return m, nil
 				}
@@ -449,6 +458,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.nixCoreDir = msg.repoDir
 			m.hosts = msg.hosts
+			m.nixosConfigurations = msg.nixosConfigurations
 			m.selectedHost = 0
 			m.state = stateSelectHost
 			m.addLog(fmt.Sprintf("📦 Loaded %d host profiles from nix-core/hosts.", len(msg.hosts)))
@@ -666,6 +676,36 @@ func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
 	return []byte(output.String()), nil
 }
 
+// discoverNixOSConfigurations evaluates only the exported configuration names.
+// It deliberately does not force each NixOS system build, so this preflight can
+// run before generated hardware/runtime configuration exists and before disks are touched.
+func discoverNixOSConfigurations(repoDir string) ([]string, []byte, error) {
+	cmd := exec.Command("nix", "eval", "--json", ".#nixosConfigurations", "--apply", "builtins.attrNames", "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
+	cmd.Dir = repoDir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, out, err
+	}
+
+	var configurations []string
+	if err := json.Unmarshal(out, &configurations); err != nil {
+		return nil, out, fmt.Errorf("invalid nix eval JSON output: %w", err)
+	}
+	if len(configurations) == 0 {
+		return nil, out, fmt.Errorf("flake exports no nixosConfigurations")
+	}
+	return configurations, out, nil
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *model) runStep(stepIdx int) tea.Cmd {
 	return func() tea.Msg {
 		switch stepIdx {
@@ -698,12 +738,20 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			appendCrashLog(m.crashLogPath, "✅ First-party nix-home, nix-neovim and nix-hyprland inputs refreshed; third-party lock entries preserved.")
 
+			appendCrashLog(m.crashLogPath, "🔎 Validating nixosConfigurations exported by the refreshed nix-core flake before disk operations...")
+			nixosConfigurations, out, err := discoverNixOSConfigurations(repoDir)
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to evaluate nix-core nixosConfigurations before disk partitioning: %v\\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("✅ nix-core flake exports %d NixOS configurations: %s", len(nixosConfigurations), strings.Join(nixosConfigurations, ", ")))
+
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
 			}
-			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
+			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts, nixosConfigurations: nixosConfigurations}
 		case 1:
 			disk := m.targetDisk
 			if m.targetEFIDisk != "" {

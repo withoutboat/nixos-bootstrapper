@@ -113,7 +113,6 @@ type yubiEnrollRequestMsg struct {
 }
 type yubiEnrollFinishedMsg struct {
 	err      error
-	passFile string
 	homeDir  string
 	buildDir string
 }
@@ -430,8 +429,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
 				_ = os.Remove(msg.passFile)
 				return yubiEnrollFinishedMsg{
-					err: err, passFile: msg.passFile,
-					homeDir: msg.homeDir, buildDir: msg.buildDir,
+					err: err, homeDir: msg.homeDir, buildDir: msg.buildDir,
 				}
 			})
 		case yubiEnrollFinishedMsg:

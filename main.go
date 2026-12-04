@@ -592,7 +592,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			exec.Command("nmcli", "radio", "wifi", "on").Run()
 			if m.wifiSSID != "Manual Entry" && m.wifiSSID != "" {
 				if out, err := exec.Command("nmcli", "dev", "wifi", "connect", m.wifiSSID, "password", m.wifiPass).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("wifi connection failed: %v\\nOutput: %s", err, string(out))}
+					return errMsg{err: fmt.Errorf("wifi connection failed: %v\nOutput: %s", err, string(out))}
 				}
 			}
 			tempDir, err := os.MkdirTemp("/tmp", "nix-core-bootstrap-*")
@@ -602,7 +602,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			repoDir := filepath.Join(tempDir, "nix-core")
 			if out, err := exec.Command("git", "clone", "--depth", "1", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
 				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\\nOutput: %s", err, string(out))}
+				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
 			}
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {

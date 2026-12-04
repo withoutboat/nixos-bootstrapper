@@ -613,11 +613,9 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 }
 
 func deploymentFlakeUpdateArgs() []string {
-	return []string{
-		"flake", "lock",
-		"--update-input", "nix-home",
-		"--update-input", "nix-home/nix-neovim",
-	}
+	// Update every input in the root flake lock graph. This also refreshes
+	// transitive inputs and avoids maintaining a hand-picked input list.
+	return []string{"flake", "update"}
 }
 
 func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
@@ -817,11 +815,11 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
 
-			appendCrashLog(m.crashLogPath, "🔄 Refreshing nix-home and nix-neovim flake inputs...")
+			appendCrashLog(m.crashLogPath, "🔄 Updating all deployment flake inputs (full flake.lock graph)...")
 			if out, err := refreshDeploymentFlakeInputs(nixCoreDir); err != nil {
 				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs: %v\nOutput: %s", err, string(out))}
 			}
-			appendCrashLog(m.crashLogPath, "✅ Refreshed nix-home and nix-neovim revisions in nix-core/flake.lock.")
+			appendCrashLog(m.crashLogPath, "✅ Updated all root and transitive flake inputs in nix-core/flake.lock.")
 
 			buildDir, err := os.MkdirTemp("/tmp", "nix-build-flake-*")
 			if err != nil {
@@ -853,6 +851,16 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			_ = exec.Command("sync").Run()
 			targetFlake := fmt.Sprintf("git+file://%s#%s", buildDir, m.hosts[m.selectedHost])
+
+			appendCrashLog(m.crashLogPath, "🔎 Evaluating selected NixOS host configuration before nixos-install...")
+			evalAttr := fmt.Sprintf("%s.config.system.build.toplevel.drvPath", targetFlake)
+			evalCmd := exec.Command("nix", "eval", "--show-trace", "--raw", evalAttr, "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
+			evalCmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
+			if out, err := evalCmd.CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("selected host configuration evaluation failed before nixos-install: %v\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, "✅ Selected host configuration evaluated successfully.")
+
 			cmd := exec.Command("nixos-install", "--flake", targetFlake, "--no-root-passwd", "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
 			cmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			stdout, err := cmd.StdoutPipe()

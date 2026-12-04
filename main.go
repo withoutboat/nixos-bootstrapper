@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 20 (Multi-EFI / XBOOTLDR)"
+var BuildDate = "version 21 (YubiKey SSH Crash Upload)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -46,6 +46,7 @@ const (
 	stateInputWiFiPass
 	stateDeploying
 	stateFailed
+	stateUploading
 	stateUpdating
 )
 
@@ -92,7 +93,10 @@ type model struct {
 	msgChan       chan tea.Msg
 	shouldRestart bool
 	newBinaryPath string
-	nixCoreDir    string
+	nixCoreDir       string
+	crashLogPath     string
+	uploadURL        string
+	uploadErr        error
 }
 
 type stepCompleteMsg int
@@ -101,6 +105,10 @@ type successMsg struct{}
 type errMsg struct{ err error }
 type installStartedMsg struct{ ch chan tea.Msg }
 type triggerRestartMsg struct{ binaryPath string }
+type uploadFinishedMsg struct {
+	url string
+	err error
+}
 
 type hostsLoadedMsg struct {
 	repoDir string
@@ -111,7 +119,7 @@ func initialModel() model {
 	ti := textinput.New()
 	ti.Placeholder = "Enter target username (e.g. vladimir)..."
 	ti.Focus()
-
+	crashLogPath := newCrashLogFile()
 
 	return model{
 		state:        stateSelectDisk,
@@ -129,8 +137,9 @@ func initialModel() model {
 			{name: "Execute secure encrypted nixos-install deployment", log: "Pending..."},
 		},
 		progress:  progress.New(progress.WithDefaultGradient()),
-		textInput: ti,
-		logs:      []string{fmt.Sprintf("System initialized (Build: %s). Please select target infrastructure profile.", BuildDate)},
+		textInput:     ti,
+		crashLogPath: crashLogPath,
+		logs:          []string{fmt.Sprintf("System initialized (Build: %s). Please select target infrastructure profile.", BuildDate)},
 	}
 }
 
@@ -138,6 +147,17 @@ func (m model) Init() tea.Cmd { return textinput.Blink }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
+
+	if m.state == stateUploading {
+		switch msg := msg.(type) {
+		case uploadFinishedMsg:
+			m.state = stateFailed
+			m.uploadURL = msg.url
+			m.uploadErr = msg.err
+			return m, nil
+		}
+		return m, nil
+	}
 
 	if m.state == stateFailed {
 		switch msg := msg.(type) {
@@ -148,6 +168,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "r", "R":
 				m.state = stateUpdating
 				return m, selfUpdateAndRestartCmd()
+			case "u", "U":
+				m.uploadURL = ""
+				m.uploadErr = nil
+				m.state = stateUploading
+				return m, m.crashUploadCmd()
 			}
 		}
 		return m, nil
@@ -160,9 +185,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.newBinaryPath = msg.binaryPath
 			return m, tea.Quit
 		case errMsg:
-			m.err = msg.err
-			m.state = stateFailed
-			return m, nil
+			return m.beginCrashUpload(msg.err)
 		}
 		return m, nil
 	}
@@ -195,7 +218,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.state = stateDeploying
 				m.currentStep = 1
-				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s. Starting disk installation...", m.hosts[m.selectedHost]))
+				m.addLog(fmt.Sprintf("🎯 Profile target set: %s. Starting disk installation...", m.hosts[m.selectedHost]))
 				return m, tea.Batch(m.progress.SetPercent(float64(1)/float64(len(m.steps))), m.runStep(1))
 			}
 		}
@@ -225,7 +248,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.efiPartitions = append(m.efiPartitions, "Create New EFI Partition (1GB)")
 				m.selectedEFI = 0
 				m.state = stateSelectEFI
-				m.logs = append(m.logs, fmt.Sprintf("💾 Target disk set: %s. Awaiting EFI selection...", m.targetDisk))
+				m.addLog(fmt.Sprintf("💾 Target disk set: %s. Awaiting EFI selection...", m.targetDisk))
 				return m, nil
 			}
 		}
@@ -249,7 +272,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if strings.Contains(selection, "Create New EFI Partition") {
 					m.targetEFIDisk = ""
 					m.targetEFIRoot = ""
-					m.logs = append(m.logs, "💿 EFI Choice: Will create new EFI partition on target disk.")
+					m.addLog("💿 EFI Choice: Will create new EFI partition on target disk.")
 				} else {
 					targetEFIDisk, targetEFIRoot, err := parseEFISelection(selection)
 					if err != nil {
@@ -259,7 +282,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					m.targetEFIDisk = targetEFIDisk
 					m.targetEFIRoot = targetEFIRoot
-					m.logs = append(m.logs, fmt.Sprintf("💿 EFI Choice: Using existing partition -> %s", m.targetEFIDisk))
+					m.addLog(fmt.Sprintf("💿 EFI Choice: Using existing partition -> %s", m.targetEFIDisk))
 				}
 				m.state = stateInputUsername
 				m.textInput.Reset()
@@ -288,7 +311,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.textInput.Placeholder = "Enter your secure master passphrase..."
 				m.textInput.EchoMode = textinput.EchoNormal
 				m.textInput.Focus()
-				m.logs = append(m.logs, fmt.Sprintf("👤 Username registered: %s. Awaiting crypto authority validation...", m.username))
+				m.addLog(fmt.Sprintf("👤 Username registered: %s. Awaiting crypto authority validation...", m.username))
 				return m, nil
 			}
 		}
@@ -313,7 +336,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.wifis = []string{"Manual Entry"}
 				}
 				m.state = stateSelectWiFi
-				m.logs = append(m.logs, "🚀 Crypto signature confirmed. Scanning Wi-Fi networks...")
+				m.addLog("🚀 Crypto signature confirmed. Scanning Wi-Fi networks...")
 				return m, nil
 			}
 		}
@@ -366,7 +389,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.wifiPass = m.textInput.Value()
 				m.state = stateDeploying
-				m.logs = append(m.logs, "🌐 Network details registered. Initiating deployment sequence...")
+				m.addLog("🌐 Network details registered. Initiating deployment sequence...")
 				return m, m.runStep(0)
 			}
 		}
@@ -393,7 +416,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.hosts = msg.hosts
 			m.selectedHost = 0
 			m.state = stateSelectHost
-			m.logs = append(m.logs, fmt.Sprintf("📦 Loaded %d host profiles from nix-core/hosts.", len(msg.hosts)))
+			m.addLog(fmt.Sprintf("📦 Loaded %d host profiles from nix-core/hosts.", len(msg.hosts)))
 			return m, nil
 		case logMsg:
 			cleanLine := strings.TrimSpace(string(msg))
@@ -401,10 +424,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentStep < len(m.steps) {
 					m.steps[m.currentStep].log = cleanLine
 				}
-				m.logs = append(m.logs, cleanLine)
-				if len(m.logs) > 10 {
-					m.logs = m.logs[1:]
-				}
+				m.addLog(cleanLine)
 			}
 			if m.msgChan != nil {
 				return m, checkMsgChannel(m.msgChan)
@@ -420,9 +440,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(m.progress.SetPercent(pct), m.runStep(nextStep))
 		case errMsg:
-			m.err = msg.err
-			m.state = stateFailed
-			return m, nil
+			return m.beginCrashUpload(msg.err)
 		case progress.FrameMsg:
 			progressModel, cmd := m.progress.Update(msg)
 			m.progress = progressModel.(progress.Model)
@@ -442,7 +460,13 @@ func (m model) View() string {
 		s.WriteString("───────────────────────────────────────────────────────────\n")
 		s.WriteString("Actions Available:\n")
 		s.WriteString(" [ " + focusedStyle.Render("R") + " ] Hot-reload runner using latest GitHub release\n")
+		s.WriteString(" [ " + focusedStyle.Render("U") + " ] Retry crash-log upload using YubiKey\n")
 		s.WriteString(" [ " + errorStyle.Render("Q") + " ] Terminate deployment process\n")
+		if m.uploadURL != "" {
+			s.WriteString(successStyle.Render("Crash log uploaded: "+m.uploadURL) + "\n")
+		} else if m.uploadErr != nil {
+			s.WriteString(errorStyle.Render("Crash-log upload failed: "+m.uploadErr.Error()) + "\n")
+		}
 		s.WriteString("───────────────────────────────────────────────────────────\n\n")
 		s.WriteString("📋 Last Runtime Logs:\n")
 		for _, log := range m.logs {
@@ -810,7 +834,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err := cmd.Start(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
-			m.logs = append(m.logs, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
+			appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
 			passFile := "/tmp/luks-temp-pass"
 			_ = os.WriteFile(passFile, []byte(m.masterPhrase), 0600)
 			enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFile, "/dev/disk/by-partlabel/disk-main-luks")
@@ -823,7 +847,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				}
 				return errMsg{err: fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %s", enrollLog)}
 			}
-			m.logs = append(m.logs, "✅ YubiKey enrolled to LUKS successfully.")
+			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			msgChan := make(chan tea.Msg)
 			go func(ch chan tea.Msg, homeDir string, bDir string) {
 				scanner := bufio.NewScanner(stdout)
@@ -834,12 +858,14 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					ch <- errMsg{err: fmt.Errorf("nixos-install deployment broke: %v", err)}
 					return
 				}
-				m.logs = append(m.logs, "⏳ Awaiting YubiKey touch to generate U2F mapping...")
+				ch <- logMsg("⏳ Awaiting YubiKey touch to generate U2F mapping...")
 				out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
 				trimmedOut := bytes.TrimSpace(out)
 				switch {
 				case err != nil:
-					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: %v\nOutput: %s", err, string(out))}
+					// The command output may contain a reusable U2F credential mapping.
+					// Never include it in a crash log that is uploaded publicly.
+					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: %v (command output omitted)", err)}
 					return
 				case len(trimmedOut) == 0:
 					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: pamu2fcfg returned empty output (ensure YubiKey is inserted and accessible)")}
@@ -866,7 +892,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					ch <- errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings verification failed: content mismatch")}
 					return
 				}
-				m.logs = append(m.logs, "✅ U2F mapping generated and verified successfully.")
+				ch <- logMsg("✅ U2F mapping generated and verified successfully.")
 				_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
 				_ = exec.Command("rm", "-rf", bDir).Run()
 				if m.nixCoreDir != "" {
@@ -1129,6 +1155,14 @@ func nixStringLiteral(value string) string {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--upload-crash-log" {
+		if err := uploadCrashLog(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintf(os.Stderr, "Crash-log upload failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	p := tea.NewProgram(initialModel())
 	resModel, err := p.Run()
 	if err != nil {

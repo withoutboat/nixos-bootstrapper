@@ -216,7 +216,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.state = stateDeploying
 				m.currentStep = 1
-				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s. Starting disk installation...", m.hosts[m.selectedHost]))
+				m.addLog(fmt.Sprintf("🎯 Profile target set: %s. Starting disk installation...", m.hosts[m.selectedHost]))
 				return m, tea.Batch(m.progress.SetPercent(float64(1)/float64(len(m.steps))), m.runStep(1))
 			}
 		}
@@ -246,7 +246,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.efiPartitions = append(m.efiPartitions, "Create New EFI Partition (1GB)")
 				m.selectedEFI = 0
 				m.state = stateSelectEFI
-				m.logs = append(m.logs, fmt.Sprintf("💾 Target disk set: %s. Awaiting EFI selection...", m.targetDisk))
+				m.addLog(fmt.Sprintf("💾 Target disk set: %s. Awaiting EFI selection...", m.targetDisk))
 				return m, nil
 			}
 		}
@@ -270,7 +270,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if strings.Contains(selection, "Create New EFI Partition") {
 					m.targetEFIDisk = ""
 					m.targetEFIRoot = ""
-					m.logs = append(m.logs, "💿 EFI Choice: Will create new EFI partition on target disk.")
+					m.addLog("💿 EFI Choice: Will create new EFI partition on target disk.")
 				} else {
 					targetEFIDisk, targetEFIRoot, err := parseEFISelection(selection)
 					if err != nil {
@@ -280,7 +280,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					m.targetEFIDisk = targetEFIDisk
 					m.targetEFIRoot = targetEFIRoot
-					m.logs = append(m.logs, fmt.Sprintf("💿 EFI Choice: Using existing partition -> %s", m.targetEFIDisk))
+					m.addLog(fmt.Sprintf("💿 EFI Choice: Using existing partition -> %s", m.targetEFIDisk))
 				}
 				m.state = stateInputUsername
 				m.textInput.Reset()
@@ -309,7 +309,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.textInput.Placeholder = "Enter your secure master passphrase..."
 				m.textInput.EchoMode = textinput.EchoNormal
 				m.textInput.Focus()
-				m.logs = append(m.logs, fmt.Sprintf("👤 Username registered: %s. Awaiting crypto authority validation...", m.username))
+				m.addLog(fmt.Sprintf("👤 Username registered: %s. Awaiting crypto authority validation...", m.username))
 				return m, nil
 			}
 		}
@@ -334,7 +334,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.wifis = []string{"Manual Entry"}
 				}
 				m.state = stateSelectWiFi
-				m.logs = append(m.logs, "🚀 Crypto signature confirmed. Scanning Wi-Fi networks...")
+				m.addLog("🚀 Crypto signature confirmed. Scanning Wi-Fi networks...")
 				return m, nil
 			}
 		}
@@ -387,7 +387,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.wifiPass = m.textInput.Value()
 				m.state = stateDeploying
-				m.logs = append(m.logs, "🌐 Network details registered. Initiating deployment sequence...")
+				m.addLog("🌐 Network details registered. Initiating deployment sequence...")
 				return m, m.runStep(0)
 			}
 		}
@@ -414,7 +414,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.hosts = msg.hosts
 			m.selectedHost = 0
 			m.state = stateSelectHost
-			m.logs = append(m.logs, fmt.Sprintf("📦 Loaded %d host profiles from nix-core/hosts.", len(msg.hosts)))
+			m.addLog(fmt.Sprintf("📦 Loaded %d host profiles from nix-core/hosts.", len(msg.hosts)))
 			return m, nil
 		case logMsg:
 			cleanLine := strings.TrimSpace(string(msg))
@@ -422,10 +422,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentStep < len(m.steps) {
 					m.steps[m.currentStep].log = cleanLine
 				}
-				appendCrashLog(m.crashLogPath, sanitizeCrashLogText(cleanLine, m.masterPhrase, m.wifiPass))
-				if len(m.logs) > 10 {
-					m.logs = m.logs[1:]
-				}
+				m.addLog(cleanLine)
 			}
 			if m.msgChan != nil {
 				return m, checkMsgChannel(m.msgChan)
@@ -835,7 +832,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err := cmd.Start(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
-			m.logs = append(m.logs, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
+			m.addLog("🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
 			passFile := "/tmp/luks-temp-pass"
 			_ = os.WriteFile(passFile, []byte(m.masterPhrase), 0600)
 			enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFile, "/dev/disk/by-partlabel/disk-main-luks")
@@ -848,7 +845,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				}
 				return errMsg{err: fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %s", enrollLog)}
 			}
-			m.logs = append(m.logs, "✅ YubiKey enrolled to LUKS successfully.")
+			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
 			msgChan := make(chan tea.Msg)
 			go func(ch chan tea.Msg, homeDir string, bDir string) {
 				scanner := bufio.NewScanner(stdout)
@@ -859,7 +856,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					ch <- errMsg{err: fmt.Errorf("nixos-install deployment broke: %v", err)}
 					return
 				}
-				m.logs = append(m.logs, "⏳ Awaiting YubiKey touch to generate U2F mapping...")
+				m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
 				out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
 				trimmedOut := bytes.TrimSpace(out)
 				switch {
@@ -891,7 +888,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					ch <- errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings verification failed: content mismatch")}
 					return
 				}
-				m.logs = append(m.logs, "✅ U2F mapping generated and verified successfully.")
+				m.addLog("✅ U2F mapping generated and verified successfully.")
 				_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
 				_ = exec.Command("rm", "-rf", bDir).Run()
 				if m.nixCoreDir != "" {

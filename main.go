@@ -850,10 +850,11 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to git commit: %v\nOutput: %s", err, string(out))}
 			}
 			_ = exec.Command("sync").Run()
-			targetFlake := fmt.Sprintf("git+file://%s#%s", buildDir, m.hosts[m.selectedHost])
+			flakeRef := fmt.Sprintf("git+file://%s", buildDir)
+			targetFlake := fmt.Sprintf("%s#%s", flakeRef, m.hosts[m.selectedHost])
 
 			appendCrashLog(m.crashLogPath, "🔎 Evaluating selected NixOS host configuration before nixos-install...")
-			evalAttr := fmt.Sprintf("%s.config.system.build.toplevel.drvPath", targetFlake)
+			evalAttr := fmt.Sprintf("%s#nixosConfigurations.%s.config.system.build.toplevel.drvPath", flakeRef, m.hosts[m.selectedHost])
 			evalCmd := exec.Command("nix", "eval", "--show-trace", "--raw", evalAttr, "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
 			evalCmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			if out, err := evalCmd.CombinedOutput(); err != nil {

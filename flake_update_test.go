@@ -5,16 +5,12 @@ import (
 	"testing"
 )
 
-func TestDeploymentFlakeUpdateArgs(t *testing.T) {
-	want := []string{"flake", "update"}
-	if got := deploymentFlakeUpdateArgs(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("deploymentFlakeUpdateArgs() = %v, want %v", got, want)
+func TestDeploymentFlakeUpdateCommands(t *testing.T) {
+	want := [][]string{
+		{"flake", "update", "--refresh", "nix-home"},
+		{"flake", "update", "--refresh", "nix-home/nix-neovim", "nix-home/nix-hyprland"},
 	}
-}
-
-func TestDeploymentNestedFlakeUpdateArgs(t *testing.T) {
-	want := []string{"flake", "update", "nix-home/nix-neovim"}
-	if got := deploymentNestedFlakeUpdateArgs(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("deploymentNestedFlakeUpdateArgs() = %v, want %v", got, want)
+	if got := deploymentFlakeUpdateCommands(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("deploymentFlakeUpdateCommands() = %v, want %v", got, want)
 	}
 }

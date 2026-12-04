@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 21 (YubiKey SSH Crash Upload)"
+var BuildDate = "version 22 (Preserve Wi-Fi credentials on hot reload)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -80,6 +80,7 @@ type model struct {
 	selectedWiFi  int
 	wifiSSID      string
 	wifiPass      string
+	wifiCredentialsRestored bool
 	steps         []installStep
 	currentStep   int
 	progress      progress.Model
@@ -115,7 +116,7 @@ type hostsLoadedMsg struct {
 	hosts   []string
 }
 
-func initialModel() model {
+func initialModel(restored hotReloadState) model {
 	ti := textinput.New()
 	ti.Placeholder = "Enter target username (e.g. vladimir)..."
 	ti.Focus()
@@ -138,6 +139,9 @@ func initialModel() model {
 		},
 		progress:  progress.New(progress.WithDefaultGradient()),
 		textInput:     ti,
+		wifiSSID:      restored.WiFiSSID,
+		wifiPass:      restored.WiFiPass,
+		wifiCredentialsRestored: restored.WiFiSSID != "",
 		crashLogPath: crashLogPath,
 		logs:          []string{fmt.Sprintf("System initialized (Build: %s). Please select target infrastructure profile.", BuildDate)},
 	}
@@ -330,6 +334,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.err = fmt.Errorf("passphrase metrics suboptimal: minimum 8 characters required")
 					m.state = stateFailed
 					return m, nil
+				}
+				if m.wifiCredentialsRestored {
+					m.state = stateDeploying
+					m.addLog("🔐 Reusing Wi-Fi credentials from the previous hot-reload session.")
+					return m, m.runStep(0)
 				}
 				m.wifis = getWiFiNetworks()
 				if len(m.wifis) == 0 {
@@ -1163,7 +1172,15 @@ func main() {
 		return
 	}
 
-	p := tea.NewProgram(initialModel())
+	restoredState, err := consumeHotReloadStateFromEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to restore hot-reload state: %v\n", err)
+		os.Exit(1)
+	}
+	if restoredState.WiFiSSID == "" {
+		restoredState, _ = restoreWiFiFromNetworkManager()
+	}
+	p := tea.NewProgram(initialModel(restoredState))
 	resModel, err := p.Run()
 	if err != nil {
 		fmt.Printf("Fatal runtime error: %v\n", err)
@@ -1171,8 +1188,23 @@ func main() {
 	}
 	if m, ok := resModel.(model); ok && m.shouldRestart {
 		fmt.Println("\n[INFO] Handing over terminal process stack to the new binary release...")
-		err = syscall.Exec(m.newBinaryPath, os.Args, os.Environ())
+		statePath, stateErr := writeHotReloadState("/run", hotReloadState{
+			WiFiSSID: m.wifiSSID,
+			WiFiPass: m.wifiPass,
+		})
+		if stateErr != nil {
+			fmt.Printf("[ERROR] Failed to preserve Wi-Fi credentials for hot reload: %v\n", stateErr)
+			os.Exit(1)
+		}
+		env := os.Environ()
+		if statePath != "" {
+			env = append(env, hotReloadStateEnv+"="+statePath)
+		}
+		err = syscall.Exec(m.newBinaryPath, os.Args, env)
 		if err != nil {
+			if statePath != "" {
+				_ = os.Remove(statePath)
+			}
 			fmt.Printf("[ERROR] Process hot-swap deployment crashed: %v\n", err)
 			os.Exit(1)
 		}

@@ -80,7 +80,7 @@ func TestParseNetworkManagerWiFiDetails(t *testing.T) {
 }
 
 func TestParseNetworkManagerWiFiDetailsAllowsOpenNetwork(t *testing.T) {
-	got, ok := parseNetworkManagerWiFiDetails([]byte("Open Wi-Fi\n"))
+	got, ok := parseNetworkManagerWiFiDetails([]byte("Open Wi-Fi\n--\n"))
 	if !ok || got.WiFiSSID != "Open Wi-Fi" || got.WiFiPass != "" {
 		t.Fatal("expected open Wi-Fi network to be restored with an empty password")
 	}

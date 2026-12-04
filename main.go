@@ -742,7 +742,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			nixosConfigurations, out, err := discoverNixOSConfigurations(repoDir)
 			if err != nil {
 				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to evaluate nix-core nixosConfigurations before disk partitioning: %v\\nOutput: %s", err, string(out))}
+				return errMsg{err: fmt.Errorf("failed to evaluate nix-core nixosConfigurations before disk partitioning: %v\nOutput: %s", err, string(out))}
 			}
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("✅ nix-core flake exports %d NixOS configurations: %s", len(nixosConfigurations), strings.Join(nixosConfigurations, ", ")))
 
@@ -949,7 +949,13 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			evalCmd := exec.Command("nix", "eval", "--show-trace", "--raw", evalAttr, "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
 			evalCmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			if out, err := evalCmd.CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("selected host configuration evaluation failed before nixos-install: %v\nOutput: %s", err, string(out))}
+				diagnosticCmd := exec.Command("nix", "flake", "show", "--json", flakeRef, "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
+				diagnosticCmd.Env = evalCmd.Env
+				diagnosticOut, diagnosticErr := diagnosticCmd.CombinedOutput()
+				return errMsg{err: fmt.Errorf(
+					"selected host configuration evaluation failed before nixos-install: %v\nOutput: %s\nFlake output diagnostic (error: %v): %s\nBuild snapshot retained at %s",
+					err, string(out), diagnosticErr, string(diagnosticOut), buildDir,
+				)}
 			}
 			appendCrashLog(m.crashLogPath, "✅ Selected host configuration evaluated successfully.")
 

@@ -125,6 +125,7 @@ func uploadCrashLog(logPath, resultPath string) error {
 		return fmt.Errorf("cannot write pinned GitHub host key: %w", err)
 	}
 
+	fmt.Println("WARNING: this diagnostic log will be publicly visible in withoutboat/nix-core.")
 	fmt.Println("Connect your YubiKey. OpenSSH will retrieve its resident SSH credential.")
 	fmt.Println("You may be asked for the FIDO2 PIN and to touch the YubiKey.")
 	keygen := exec.Command("ssh-keygen", "-K")
@@ -162,7 +163,7 @@ func uploadCrashLog(logPath, resultPath string) error {
 		return fmt.Errorf("SSH clone of withoutboat/nix-core failed: %w", err)
 	}
 
-	stamp := time.Now().UTC().Format("2006-01-02T15-04-05Z")
+	stamp := time.Now().UTC().Format("2006-01-02T15-04-05.000000000Z")
 	relativeLogPath := filepath.Join("tests", "bootstrap-crash-"+stamp+".txt")
 	if err := os.MkdirAll(filepath.Join(repoDir, "tests"), 0755); err != nil {
 		return fmt.Errorf("cannot create tests directory in nix-core clone: %w", err)

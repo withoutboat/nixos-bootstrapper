@@ -34,6 +34,14 @@ func newCrashLogFile() string {
 	return file.Name()
 }
 
+func (m *model) addLog(line string) {
+	m.logs = append(m.logs, line)
+	appendCrashLog(m.crashLogPath, sanitizeCrashLogText(line, m.masterPhrase, m.wifiPass))
+	if len(m.logs) > 10 {
+		m.logs = m.logs[1:]
+	}
+}
+
 func appendCrashLog(path, line string) {
 	if path == "" || strings.TrimSpace(line) == "" {
 		return

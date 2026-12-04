@@ -1174,7 +1174,7 @@ func main() {
 
 	restoredState, err := consumeHotReloadStateFromEnv()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to restore hot-reload state: %v\\n", err)
+		fmt.Fprintf(os.Stderr, "Failed to restore hot-reload state: %v\n", err)
 		os.Exit(1)
 	}
 	p := tea.NewProgram(initialModel(restoredState))

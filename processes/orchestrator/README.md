@@ -110,20 +110,25 @@ The following choices are agreed and are not configuration switches for the init
 - Do not start a dependent step until all its dependencies have completed successfully.
 - A `Waiting` step does not block independent ready steps.
 
-### Failure: fail-fast
+### Failure: fail-fast with independent-branch completion
 
-When any step fails:
+A step failure is a critical workflow failure: it immediately closes the scheduler to any new work. However, it must not indiscriminately cancel already-running independent work.
 
-1. Record the failing step as `Failed`.
-2. Stop scheduling new steps immediately.
-3. Cancel the execution context shared by running steps.
-4. Wait for running functions to return; do not abandon goroutines.
-5. Mark work that was not started as `Skipped`.
-6. Mark other running steps canceled by this failure as `Interrupted`, because their external side effects may be uncertain.
+When a step fails:
 
-The original failure remains the primary workflow error. Cancellation errors from sibling steps must not replace it.
+1. Record the failing step as `Failed` and preserve its error as the primary workflow error.
+2. Immediately stop scheduling **all** new steps. No pending step is started after the failure is observed.
+3. Identify the failed step's transitive dependents (all descendants in the DAG). Signal cancellation to work belonging to that dependent branch. A dependent step that has not started is marked `Skipped`; if dependent work is already active through a composite operation, it receives cancellation through its scoped context and is marked `Interrupted` if its external outcome is uncertain.
+4. Do **not** cancel already-running steps that are independent of the failed branch. Let them finish normally and record their actual result.
+5. Mark every other step that was still pending/ready and will not be started as `Skipped`.
+6. Wait for all running independent work and any cancellation-aware dependent work to return. Do not abandon goroutines.
+7. Finish the workflow as failed, retaining the original triggering error. Secondary cancellation errors must not replace it.
 
-Steps must treat context cancellation as a request to stop safely. Destructive operations should be designed with explicit safe boundaries and reconciliation; cancellation does not roll back external side effects.
+The cancellation signal is scoped to the failed step's dependent branch; it is not a global cancellation of the workflow context. The scheduler's stop-scheduling state is separate from step execution contexts.
+
+With strict DAG scheduling, a normal dependent step cannot start before all its dependencies have completed successfully. The branch-scoped cancellation rule still applies to nested/composite operations and any already-running work explicitly registered as part of that dependent branch. It also defines the behavior if the execution model later supports finer-grained sub-steps.
+
+Steps must observe cancellation at safe boundaries. Destructive operations should be designed with explicit safe boundaries and reconciliation; cancellation does not roll back external side effects. Independent running operations are allowed to complete even though the overall workflow will ultimately be failed.
 
 ### Waiting: continue
 

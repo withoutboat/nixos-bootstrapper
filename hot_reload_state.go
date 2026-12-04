@@ -103,6 +103,9 @@ func parseNetworkManagerWiFiDetails(output []byte) (hotReloadState, bool) {
 	password := ""
 	if len(lines) > 1 {
 		password = strings.TrimSuffix(lines[1], "\r")
+		if password == "--" {
+			password = ""
+		}
 	}
 	return hotReloadState{WiFiSSID: ssid, WiFiPass: password}, true
 }

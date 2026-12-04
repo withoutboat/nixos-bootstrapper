@@ -1,44 +1,85 @@
-name: Release Bootstrapper Binary
+name: Build and publish release
 
 on:
-  push:
-    tags:
-      - 'v*' # Trigger build pipeline on tag pushes (e.g., v1.0.0)
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (for example 0.1.52 or v0.1.52)"
+        required: true
+        type: string
 
 permissions:
-  contents: write # Required to register GitHub releases and upload artifacts
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
+      - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version-file: go.mod
+          cache: true
 
-      - name: Install Dependencies
+      - name: Validate release version
+        id: version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        shell: bash
         run: |
-          go mod tidy
+          if [[ ! "$VERSION_INPUT" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Version must use semantic version format, for example 0.1.52 or v0.1.52"
+            exit 1
+          fi
 
-      - name: Build Static Binary
+          TAG="v${VERSION_INPUT#v}"
+          if [[ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]]; then
+            echo "Tag $TAG already exists. Choose a new version."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Run tests
+        run: go test ./...
+
+      - name: Build static Linux amd64 binary
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o nixos-bootstrapper main.go
-          chmod +x nixos-bootstrapper
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+            -trimpath \
+            -ldflags="-s -w" \
+            -o dist/nixos-bootstrapper .
 
-      - name: Package Binary Flat
+      - name: Package release assets
         run: |
-          tar -czvf nixos-bootstrapper-linux-amd64.tar.gz -C . nixos-bootstrapper
+          tar -czf nixos-bootstrapper-linux-amd64.tar.gz -C dist nixos-bootstrapper
+          sha256sum nixos-bootstrapper-linux-amd64.tar.gz > nixos-bootstrapper-linux-amd64.tar.gz.sha256
 
-      - name: Create GitHub Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: nixos-bootstrapper-linux-amd64.tar.gz
-          name: Release ${{ github.ref_name }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Release ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
           draft: false
           prerelease: false
+          files: |
+            nixos-bootstrapper-linux-amd64.tar.gz
+            nixos-bootstrapper-linux-amd64.tar.gz.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

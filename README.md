@@ -114,5 +114,18 @@ This hashes the `.tar.gz` archive itself (not an unpacked directory), because th
 
 ## Releases
 
-- `.github/workflows/release.yml` in this repository builds and publishes `nixos-bootstrapper-linux-amd64.tar.gz` on push of tags matching `v*`.
-- The ISO image is built and published by a workflow in `withoutboat/nix-core`, not by this repository.
+Releases are published manually through GitHub Actions:
+
+1. Open **Actions** → **Build and publish release**.
+2. Click **Run workflow**.
+3. Select the source branch/commit to release.
+4. Enter a new semantic version, for example `0.1.52` (the `v` prefix is optional).
+5. Start the workflow.
+
+The workflow validates that the version is new, runs `go test ./...`, builds a static Linux amd64 binary, and publishes a GitHub Release tagged `v<version>`.
+
+Each release contains:
+- `nixos-bootstrapper-linux-amd64.tar.gz`
+- `nixos-bootstrapper-linux-amd64.tar.gz.sha256`
+
+The archive checksum is for the `.tar.gz` file itself. Use the corresponding release version in `nix-core/pkgs/nixos-bootstrapper.nix`.

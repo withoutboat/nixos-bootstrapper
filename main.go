@@ -169,6 +169,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.state = stateUpdating
 				return m, selfUpdateAndRestartCmd()
 			case "u", "U":
+				m.uploadURL = ""
+				m.uploadErr = nil
 				m.state = stateUploading
 				return m, m.crashUploadCmd()
 			}

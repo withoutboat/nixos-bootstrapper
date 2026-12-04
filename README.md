@@ -67,7 +67,7 @@ Replace `N` with your USB disk number from `diskutil list` (for example, `disk2`
 
 The bootstrapper clones `nix-core` after connecting to Wi-Fi, lists its host directories automatically, and reuses that clone for installation. The `iso-installer` directory is excluded.
 
-Before deployment, it runs `nix flake update` in the root `nix-core` flake to refresh the complete locked input graph rather than a hard-coded list of repositories. After generating the host's hardware/runtime configuration, it evaluates the selected `nixosConfigurations.<host>.config.system.build.toplevel.drvPath` and stops with the evaluation output if that configuration is invalid.
+Before deployment, it refreshes the complete `nix-core` flake lock graph and explicitly updates the nested `nix-home/nix-neovim` input. This prevents a stale nested lock entry from retaining an older Neovim plugin source after the root lock refresh. After generating the host's hardware/runtime configuration, it evaluates the selected `nixosConfigurations.<host>.config.system.build.toplevel.drvPath` and stops with the evaluation output if that configuration is invalid.
 4. Confirm installation and wait for completion.
 
 ⚠️ The selected target disk is erased during installation.

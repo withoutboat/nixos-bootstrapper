@@ -61,3 +61,27 @@ func TestConsumeHotReloadStateRejectsPathsOutsideRun(t *testing.T) {
 		t.Fatal("unexpectedly removed a file outside /run")
 	}
 }
+
+func TestParseActiveWiFiUUIDs(t *testing.T) {
+	got := parseActiveWiFiUUIDs("wifi-uuid:802-11-wireless\nlan-uuid:802-3-ethernet\n")
+	if len(got) != 1 || got[0] != "wifi-uuid" {
+		t.Fatalf("expected only active Wi-Fi UUID, got %v", got)
+	}
+}
+
+func TestParseNetworkManagerWiFiDetails(t *testing.T) {
+	got, ok := parseNetworkManagerWiFiDetails([]byte("Home Wi-Fi\ncorrect horse battery staple\n"))
+	if !ok {
+		t.Fatal("expected NetworkManager Wi-Fi details to parse")
+	}
+	if got.WiFiSSID != "Home Wi-Fi" || got.WiFiPass != "correct horse battery staple" {
+		t.Fatal("parsed NetworkManager Wi-Fi credentials do not match")
+	}
+}
+
+func TestParseNetworkManagerWiFiDetailsAllowsOpenNetwork(t *testing.T) {
+	got, ok := parseNetworkManagerWiFiDetails([]byte("Open Wi-Fi\n"))
+	if !ok || got.WiFiSSID != "Open Wi-Fi" || got.WiFiPass != "" {
+		t.Fatal("expected open Wi-Fi network to be restored with an empty password")
+	}
+}

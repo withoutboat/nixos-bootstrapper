@@ -146,7 +146,7 @@ func TestRunStopsSchedulingButWaitsForRunningIndependentStep(t *testing.T) {
 	}
 }
 
-func TestValidateRejectsInvalidGraphs(t *testing.T) {
+func TestBuildGraphRejectsInvalidWorkflows(t *testing.T) {
 	tests := []struct {
 		name  string
 		steps []Step
@@ -165,6 +165,9 @@ func TestValidateRejectsInvalidGraphs(t *testing.T) {
 			{ID: "a", Execute: func(context.Context) error { return nil }},
 			{ID: "b", DependsOn: []string{"a", "a"}, Execute: func(context.Context) error { return nil }},
 		}, want: "duplicate dependency"},
+		{name: "self dependency", steps: []Step{
+			{ID: "a", DependsOn: []string{"a"}, Execute: func(context.Context) error { return nil }},
+		}, want: "cannot depend on itself"},
 		{name: "cycle", steps: []Step{
 			{ID: "a", DependsOn: []string{"b"}, Execute: func(context.Context) error { return nil }},
 			{ID: "b", DependsOn: []string{"a"}, Execute: func(context.Context) error { return nil }},
@@ -174,11 +177,33 @@ func TestValidateRejectsInvalidGraphs(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := validate(test.steps)
+			_, err := buildGraph(test.steps)
 			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("validate error = %v, want substring %q", err, test.want)
+				t.Fatalf("buildGraph error = %v, want substring %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestBuildGraphStoresBothDependencyDirections(t *testing.T) {
+	steps := []Step{
+		{ID: "prepare", Execute: func(context.Context) error { return nil }},
+		{ID: "format", DependsOn: []string{"prepare"}, Execute: func(context.Context) error { return nil }},
+		{ID: "mount", DependsOn: []string{"prepare", "format"}, Execute: func(context.Context) error { return nil }},
+	}
+
+	g, err := buildGraph(steps)
+	if err != nil {
+		t.Fatalf("buildGraph returned error: %v", err)
+	}
+
+	wantDependencies := [][]int{{}, {0}, {0, 1}}
+	wantDependents := [][]int{{1, 2}, {2}, {}}
+	if !equalIndexes(g.dependencies, wantDependencies) {
+		t.Errorf("dependencies = %v, want %v", g.dependencies, wantDependencies)
+	}
+	if !equalIndexes(g.dependents, wantDependents) {
+		t.Errorf("dependents = %v, want %v", g.dependents, wantDependents)
 	}
 }
 
@@ -209,4 +234,21 @@ func TestRunHonorsExternalCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("workflow did not stop after context cancellation")
 	}
+}
+
+func equalIndexes(got, want [][]int) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if len(got[i]) != len(want[i]) {
+			return false
+		}
+		for j := range got[i] {
+			if got[i][j] != want[i][j] {
+				return false
+			}
+		}
+	}
+	return true
 }

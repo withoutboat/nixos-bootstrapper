@@ -80,7 +80,11 @@ func (m model) beginCrashUpload(err error) (tea.Model, tea.Cmd) {
 func (m model) crashUploadCmd() tea.Cmd {
 	resultPath := m.crashLogPath + ".url"
 	_ = os.Remove(resultPath)
-	cmd := exec.Command(os.Args[0], "--upload-crash-log", m.crashLogPath, resultPath)
+	executable, execErr := os.Executable()
+	if execErr != nil {
+		executable = os.Args[0]
+	}
+	cmd := exec.Command(executable, "--upload-crash-log", m.crashLogPath, resultPath)
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		if err != nil {
 			return uploadFinishedMsg{err: err}

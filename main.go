@@ -46,6 +46,7 @@ const (
 	stateInputWiFiPass
 	stateDeploying
 	stateFailed
+	stateUploading
 	stateUpdating
 )
 
@@ -92,7 +93,10 @@ type model struct {
 	msgChan       chan tea.Msg
 	shouldRestart bool
 	newBinaryPath string
-	nixCoreDir    string
+	nixCoreDir       string
+	crashLogPath     string
+	uploadURL        string
+	uploadErr        error
 }
 
 type stepCompleteMsg int
@@ -101,6 +105,10 @@ type successMsg struct{}
 type errMsg struct{ err error }
 type installStartedMsg struct{ ch chan tea.Msg }
 type triggerRestartMsg struct{ binaryPath string }
+type uploadFinishedMsg struct {
+	url string
+	err error
+}
 
 type hostsLoadedMsg struct {
 	repoDir string
@@ -111,7 +119,7 @@ func initialModel() model {
 	ti := textinput.New()
 	ti.Placeholder = "Enter target username (e.g. vladimir)..."
 	ti.Focus()
-
+	crashLogPath := newCrashLogFile()
 
 	return model{
 		state:        stateSelectDisk,
@@ -129,8 +137,9 @@ func initialModel() model {
 			{name: "Execute secure encrypted nixos-install deployment", log: "Pending..."},
 		},
 		progress:  progress.New(progress.WithDefaultGradient()),
-		textInput: ti,
-		logs:      []string{fmt.Sprintf("System initialized (Build: %s). Please select target infrastructure profile.", BuildDate)},
+		textInput:     ti,
+		crashLogPath: crashLogPath,
+		logs:          []string{fmt.Sprintf("System initialized (Build: %s). Please select target infrastructure profile.", BuildDate)},
 	}
 }
 
@@ -138,6 +147,17 @@ func (m model) Init() tea.Cmd { return textinput.Blink }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
+
+	if m.state == stateUploading {
+		switch msg := msg.(type) {
+		case uploadFinishedMsg:
+			m.state = stateFailed
+			m.uploadURL = msg.url
+			m.uploadErr = msg.err
+			return m, nil
+		}
+		return m, nil
+	}
 
 	if m.state == stateFailed {
 		switch msg := msg.(type) {
@@ -148,6 +168,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "r", "R":
 				m.state = stateUpdating
 				return m, selfUpdateAndRestartCmd()
+			case "u", "U":
+				m.state = stateUploading
+				return m, m.crashUploadCmd()
 			}
 		}
 		return m, nil
@@ -160,9 +183,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.newBinaryPath = msg.binaryPath
 			return m, tea.Quit
 		case errMsg:
-			m.err = msg.err
-			m.state = stateFailed
-			return m, nil
+			return m.beginCrashUpload(msg.err)
 		}
 		return m, nil
 	}
@@ -401,7 +422,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentStep < len(m.steps) {
 					m.steps[m.currentStep].log = cleanLine
 				}
-				m.logs = append(m.logs, cleanLine)
+				appendCrashLog(m.crashLogPath, sanitizeCrashLogText(cleanLine, m.masterPhrase, m.wifiPass))
 				if len(m.logs) > 10 {
 					m.logs = m.logs[1:]
 				}
@@ -420,9 +441,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(m.progress.SetPercent(pct), m.runStep(nextStep))
 		case errMsg:
-			m.err = msg.err
-			m.state = stateFailed
-			return m, nil
+			return m.beginCrashUpload(msg.err)
 		case progress.FrameMsg:
 			progressModel, cmd := m.progress.Update(msg)
 			m.progress = progressModel.(progress.Model)
@@ -442,7 +461,13 @@ func (m model) View() string {
 		s.WriteString("───────────────────────────────────────────────────────────\n")
 		s.WriteString("Actions Available:\n")
 		s.WriteString(" [ " + focusedStyle.Render("R") + " ] Hot-reload runner using latest GitHub release\n")
+		s.WriteString(" [ " + focusedStyle.Render("U") + " ] Retry crash-log upload using YubiKey\n")
 		s.WriteString(" [ " + errorStyle.Render("Q") + " ] Terminate deployment process\n")
+		if m.uploadURL != "" {
+			s.WriteString(successStyle.Render("Crash log uploaded: "+m.uploadURL) + "\n")
+		} else if m.uploadErr != nil {
+			s.WriteString(errorStyle.Render("Crash-log upload failed: "+m.uploadErr.Error()) + "\n")
+		}
 		s.WriteString("───────────────────────────────────────────────────────────\n\n")
 		s.WriteString("📋 Last Runtime Logs:\n")
 		for _, log := range m.logs {
@@ -1129,6 +1154,14 @@ func nixStringLiteral(value string) string {
 }
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "--upload-crash-log" {
+		if err := uploadCrashLog(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintf(os.Stderr, "Crash-log upload failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	p := tea.NewProgram(initialModel())
 	resModel, err := p.Run()
 	if err != nil {

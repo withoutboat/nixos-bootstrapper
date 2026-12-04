@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 20 (Multi-EFI / XBOOTLDR)"
+var BuildDate = "version 21 (YubiKey SSH Crash Upload)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)

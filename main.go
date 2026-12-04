@@ -863,7 +863,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				trimmedOut := bytes.TrimSpace(out)
 				switch {
 				case err != nil:
-					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: %v\nOutput: %s", err, string(out))}
+					// The command output may contain a reusable U2F credential mapping.
+					// Never include it in a crash log that is uploaded publicly.
+					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: %v (command output omitted)", err)}
 					return
 				case len(trimmedOut) == 0:
 					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: pamu2fcfg returned empty output (ensure YubiKey is inserted and accessible)")}

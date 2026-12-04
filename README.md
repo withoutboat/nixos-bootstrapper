@@ -58,12 +58,14 @@ Replace `N` with your USB disk number from `diskutil list` (for example, `disk2`
 1. Boot the target machine from the USB drive (Boot Menu/UEFI).
 2. Start the bootstrapper in the ISO environment.
 3. Complete the interactive flow:
-   - select `host`;
    - select target disk;
    - configure EFI;
    - set `username`;
    - set `passphrase`;
-   - configure Wi-Fi (SSID/password), if needed.
+   - connect to Wi-Fi (SSID/password);
+   - select a host profile discovered from the current `nix-core/hosts/` directories.
+
+The bootstrapper clones `nix-core` after connecting to Wi-Fi, lists its host directories automatically, and reuses that clone for installation. The `iso-installer` directory is excluded.
 4. Confirm installation and wait for completion.
 
 ⚠️ The selected target disk is erased during installation.

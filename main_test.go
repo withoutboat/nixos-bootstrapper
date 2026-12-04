@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"path/filepath"
+	"os"
 	"strings"
 	"testing"
 )
@@ -86,5 +87,27 @@ func TestVerifyU2FMappingWritten(t *testing.T) {
 
 	if !bytes.Equal(trimmed, bytes.TrimSpace(content)) {
 		t.Fatal("expected trimmed content to match")
+	}
+}
+
+func TestDiscoverHostsUsesDirectoriesAndExcludesISOInstaller(t *testing.T) {
+	repoDir := t.TempDir()
+	hostsDir := filepath.Join(repoDir, "hosts")
+	for _, name := range []string{"pc-th", "lp-lecoo", "iso-installer"} {
+		if err := os.MkdirAll(filepath.Join(hostsDir, name), 0755); err != nil {
+			t.Fatalf("create host fixture %q: %v", name, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(hostsDir, "README.md"), []byte("not a host"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := discoverHosts(repoDir)
+	if err != nil {
+		t.Fatalf("discoverHosts returned error: %v", err)
+	}
+	want := []string{"lp-lecoo", "pc-th"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("expected hosts %v, got %v", want, got)
 	}
 }

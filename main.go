@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -196,7 +195,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.state = stateDeploying
 				m.currentStep = 3
 				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s.", m.hosts[m.selectedHost]))
-				return m, m.runStep(3)
+				return m, tea.Batch(m.progress.SetPercent(float64(3)/float64(len(m.steps))), m.runStep(3))
 			}
 		}
 
@@ -860,6 +859,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				m.logs = append(m.logs, "✅ U2F mapping generated and verified successfully.")
 				_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
 				_ = exec.Command("rm", "-rf", bDir).Run()
+				if m.nixCoreDir != "" {
+					_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
+				}
 				ch <- stepCompleteMsg(7)
 			}(msgChan, userHomeDir, buildDir)
 			return installStartedMsg{ch: msgChan}

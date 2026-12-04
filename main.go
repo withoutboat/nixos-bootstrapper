@@ -1177,6 +1177,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Failed to restore hot-reload state: %v\n", err)
 		os.Exit(1)
 	}
+	if restoredState.WiFiSSID == "" {
+		restoredState, _ = restoreWiFiFromNetworkManager()
+	}
 	p := tea.NewProgram(initialModel(restoredState))
 	resModel, err := p.Run()
 	if err != nil {

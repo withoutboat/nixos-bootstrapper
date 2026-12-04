@@ -440,7 +440,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
-			return m, tea.Batch(m.finishInstallCmd(msg.homeDir, msg.buildDir), checkMsgChannel(m.msgChan))
+			m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
+			return m, m.finishInstallCmd(msg.homeDir, msg.buildDir)
 		case hostsLoadedMsg:
 			if len(msg.hosts) == 0 {
 				_ = os.RemoveAll(filepath.Dir(msg.repoDir))

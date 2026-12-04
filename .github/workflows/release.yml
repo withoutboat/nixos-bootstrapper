@@ -28,6 +28,7 @@ jobs:
         id: latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION_INPUT: ${{ inputs.version }}
         shell: bash
         run: |
           LATEST_TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')"
@@ -36,7 +37,7 @@ jobs:
             echo "## Release version"
             echo
             echo "- Latest published release: **$LATEST_TAG**"
-            echo "- Requested release version: **${{ inputs.version }}**"
+            echo "- Requested release version: **$VERSION_INPUT**"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Set up Go

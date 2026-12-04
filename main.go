@@ -105,6 +105,18 @@ type logMsg string
 type successMsg struct{}
 type errMsg struct{ err error }
 type installStartedMsg struct{ ch chan tea.Msg }
+type yubiEnrollRequestMsg struct {
+	cmd      *exec.Cmd
+	passFile string
+	homeDir  string
+	buildDir string
+}
+type yubiEnrollFinishedMsg struct {
+	err      error
+	passFile string
+	homeDir  string
+	buildDir string
+}
 type triggerRestartMsg struct{ binaryPath string }
 type uploadFinishedMsg struct {
 	url string
@@ -414,6 +426,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case installStartedMsg:
 			m.msgChan = msg.ch
 			return m, checkMsgChannel(m.msgChan)
+		case yubiEnrollRequestMsg:
+			return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
+				_ = os.Remove(msg.passFile)
+				return yubiEnrollFinishedMsg{
+					err: err, passFile: msg.passFile,
+					homeDir: msg.homeDir, buildDir: msg.buildDir,
+				}
+			})
+		case yubiEnrollFinishedMsg:
+			if msg.err != nil {
+				return m, m.beginCrashUpload(fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %w", msg.err))
+			}
+			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
+			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
+			return m, tea.Batch(m.finishInstallCmd(msg.homeDir, msg.buildDir), checkMsgChannel(m.msgChan))
 		case hostsLoadedMsg:
 			if len(msg.hosts) == 0 {
 				_ = os.RemoveAll(filepath.Dir(msg.repoDir))
@@ -872,75 +899,95 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err := cmd.Start(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
-			appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
-			passFile := "/tmp/luks-temp-pass"
-			_ = os.WriteFile(passFile, []byte(m.masterPhrase), 0600)
-			enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFile, "/dev/disk/by-partlabel/disk-main-luks")
-			enrollOut, err := enrollCmd.CombinedOutput()
-			_ = os.Remove(passFile)
-			if err != nil {
-				enrollLog := strings.TrimSpace(string(enrollOut))
-				if enrollLog == "" {
-					enrollLog = err.Error()
-				}
-				return errMsg{err: fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %s", enrollLog)}
-			}
-			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			msgChan := make(chan tea.Msg)
 			go func(ch chan tea.Msg, homeDir string, bDir string) {
 				scanner := bufio.NewScanner(stdout)
 				for scanner.Scan() {
 					ch <- logMsg(scanner.Text())
 				}
+				if scanErr := scanner.Err(); scanErr != nil {
+					ch <- errMsg{err: fmt.Errorf("failed reading nixos-install output: %w", scanErr)}
+					return
+				}
 				if err := cmd.Wait(); err != nil {
 					ch <- errMsg{err: fmt.Errorf("nixos-install deployment broke: %v", err)}
 					return
 				}
-				ch <- logMsg("⏳ Awaiting YubiKey touch to generate U2F mapping...")
-				out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
-				trimmedOut := bytes.TrimSpace(out)
-				switch {
-				case err != nil:
-					// The command output may contain a reusable U2F credential mapping.
-					// Never include it in a crash log that is uploaded publicly.
-					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: %v (command output omitted)", err)}
-					return
-				case len(trimmedOut) == 0:
-					ch <- errMsg{err: fmt.Errorf("failed to generate u2f mapping: pamu2fcfg returned empty output (ensure YubiKey is inserted and accessible)")}
-					return
-				}
-				if err := os.MkdirAll("/mnt/etc", 0755); err != nil {
-					ch <- errMsg{err: fmt.Errorf("failed to create directory /mnt/etc for u2f mapping: %v", err)}
-					return
-				}
-				if err := os.WriteFile("/mnt/etc/u2f_mappings", trimmedOut, 0600); err != nil {
-					ch <- errMsg{err: fmt.Errorf("failed to write /mnt/etc/u2f_mappings: %v", err)}
-					return
-				}
-				written, err := os.ReadFile("/mnt/etc/u2f_mappings")
+
+				// Wait until nixos-install has finished before taking over the terminal.
+				// Bubble Tea will suspend itself while systemd-cryptenroll asks for the
+				// YubiKey PIN, then restore the same terminal and continue the TUI.
+				passFile, err := os.CreateTemp("/tmp", "luks-unlock-*")
 				if err != nil {
-					ch <- errMsg{err: fmt.Errorf("failed to verify /mnt/etc/u2f_mappings: %v", err)}
+					ch <- errMsg{err: fmt.Errorf("failed to create temporary LUKS unlock key file: %w", err)}
 					return
 				}
-				if len(bytes.TrimSpace(written)) == 0 {
-					ch <- errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings was created but is empty")}
+				if err := passFile.Chmod(0600); err != nil {
+					name := passFile.Name()
+					_ = passFile.Close()
+					_ = os.Remove(name)
+					ch <- errMsg{err: fmt.Errorf("failed to secure temporary LUKS unlock key file: %w", err)}
 					return
 				}
-				if !bytes.Equal(bytes.TrimSpace(written), trimmedOut) {
-					ch <- errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings verification failed: content mismatch")}
+				if _, err := passFile.WriteString(m.masterPhrase); err != nil {
+					name := passFile.Name()
+					_ = passFile.Close()
+					_ = os.Remove(name)
+					ch <- errMsg{err: fmt.Errorf("failed to write temporary LUKS unlock key file: %w", err)}
 					return
 				}
-				ch <- logMsg("✅ U2F mapping generated and verified successfully.")
-				_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
-				_ = exec.Command("rm", "-rf", bDir).Run()
-				if m.nixCoreDir != "" {
-					_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
+				passFileName := passFile.Name()
+				if err := passFile.Close(); err != nil {
+					_ = os.Remove(passFileName)
+					ch <- errMsg{err: fmt.Errorf("failed to close temporary LUKS unlock key file: %w", err)}
+					return
 				}
-				ch <- stepCompleteMsg(7)
+
+				appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
+				enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFileName, "/dev/disk/by-partlabel/disk-main-luks")
+				ch <- yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFileName, homeDir: homeDir, buildDir: bDir}
 			}(msgChan, userHomeDir, buildDir)
 			return installStartedMsg{ch: msgChan}
 		}
 		return successMsg{}
+	}
+}
+
+func (m model) finishInstallCmd(homeDir, buildDir string) tea.Cmd {
+	return func() tea.Msg {
+		out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
+		trimmedOut := bytes.TrimSpace(out)
+		switch {
+		case err != nil:
+			// The command output may contain a reusable U2F credential mapping.
+			// Never include it in a crash log that is uploaded publicly.
+			return errMsg{err: fmt.Errorf("failed to generate u2f mapping: %v (command output omitted)", err)}
+		case len(trimmedOut) == 0:
+			return errMsg{err: fmt.Errorf("failed to generate u2f mapping: pamu2fcfg returned empty output (ensure YubiKey is inserted and accessible)")}
+		}
+		if err := os.MkdirAll("/mnt/etc", 0755); err != nil {
+			return errMsg{err: fmt.Errorf("failed to create directory /mnt/etc for u2f mapping: %v", err)}
+		}
+		if err := os.WriteFile("/mnt/etc/u2f_mappings", trimmedOut, 0600); err != nil {
+			return errMsg{err: fmt.Errorf("failed to write /mnt/etc/u2f_mappings: %v", err)}
+		}
+		written, err := os.ReadFile("/mnt/etc/u2f_mappings")
+		if err != nil {
+			return errMsg{err: fmt.Errorf("failed to verify /mnt/etc/u2f_mappings: %v", err)}
+		}
+		if len(bytes.TrimSpace(written)) == 0 {
+			return errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings was created but is empty")}
+		}
+		if !bytes.Equal(bytes.TrimSpace(written), trimmedOut) {
+			return errMsg{err: fmt.Errorf("/mnt/etc/u2f_mappings verification failed: content mismatch")}
+		}
+		appendCrashLog(m.crashLogPath, "✅ U2F mapping generated and verified successfully.")
+		_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
+		_ = exec.Command("rm", "-rf", buildDir).Run()
+		if m.nixCoreDir != "" {
+			_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
+		}
+		return stepCompleteMsg(7)
 	}
 }
 

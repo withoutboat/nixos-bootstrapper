@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -76,6 +77,59 @@ func readHotReloadState(path string) (state hotReloadState, err error) {
 		return hotReloadState{}, fmt.Errorf("temporary state file does not contain a Wi-Fi SSID")
 	}
 	return state, nil
+}
+
+func parseActiveWiFiUUIDs(output string) []string {
+	var uuids []string
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		fields := strings.SplitN(line, ":", 2)
+		if len(fields) == 2 && fields[0] != "" && fields[1] == "802-11-wireless" {
+			uuids = append(uuids, fields[0])
+		}
+	}
+	return uuids
+}
+
+func parseNetworkManagerWiFiDetails(output []byte) (hotReloadState, bool) {
+	lines := strings.SplitN(strings.TrimSuffix(string(output), "\n"), "\n", 2)
+	if len(lines) == 0 {
+		return hotReloadState{}, false
+	}
+	ssid := strings.TrimSuffix(lines[0], "\r")
+	if strings.TrimSpace(ssid) == "" || ssid == "--" {
+		return hotReloadState{}, false
+	}
+
+	password := ""
+	if len(lines) > 1 {
+		password = strings.TrimSuffix(lines[1], "\r")
+	}
+	return hotReloadState{WiFiSSID: ssid, WiFiPass: password}, true
+}
+
+// restoreWiFiFromNetworkManager supports the first hot reload from an older
+// bootstrapper build, which cannot hand off in-memory credentials itself.
+// nmcli persists the connection profile when "dev wifi connect" is used.
+func restoreWiFiFromNetworkManager() (hotReloadState, bool) {
+	active, err := exec.Command("nmcli", "--escape", "no", "-t", "-f", "UUID,TYPE", "connection", "show", "--active").Output()
+	if err != nil {
+		return hotReloadState{}, false
+	}
+
+	for _, uuid := range parseActiveWiFiUUIDs(string(active)) {
+		details, err := exec.Command(
+			"nmcli", "--escape", "no", "--show-secrets", "-g",
+			"802-11-wireless.ssid,802-11-wireless-security.psk",
+			"connection", "show", uuid,
+		).Output()
+		if err != nil {
+			continue
+		}
+		if state, ok := parseNetworkManagerWiFiDetails(details); ok {
+			return state, true
+		}
+	}
+	return hotReloadState{}, false
 }
 
 func consumeHotReloadStateFromEnv() (hotReloadState, error) {

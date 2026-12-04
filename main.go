@@ -116,6 +116,7 @@ func initialModel() model {
 	return model{
 		state:        stateSelectDisk,
 		hosts:        nil,
+		disks:        getAvailableDisks(),
 		selectedHost: 0,
 		steps: []installStep{
 			{name: "Detect hardware storage & YubiKey presence", log: "Pending..."},
@@ -193,9 +194,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.state = stateDeploying
-				m.currentStep = 3
-				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s.", m.hosts[m.selectedHost]))
-				return m, tea.Batch(m.progress.SetPercent(float64(3)/float64(len(m.steps))), m.runStep(3))
+				m.currentStep = 1
+				m.logs = append(m.logs, fmt.Sprintf("🎯 Profile target set: %s. Starting disk installation...", m.hosts[m.selectedHost]))
+				return m, tea.Batch(m.progress.SetPercent(float64(1)/float64(len(m.steps))), m.runStep(1))
 			}
 		}
 
@@ -214,6 +215,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.selectedDisk++
 				}
 			case "enter":
+				if len(m.disks) == 0 || m.selectedDisk < 0 || m.selectedDisk >= len(m.disks) {
+					m.err = fmt.Errorf("no suitable disks found for installation")
+					m.state = stateFailed
+					return m, nil
+				}
 				m.targetDisk = strings.Split(m.disks[m.selectedDisk], " ")[0]
 				m.efiPartitions = getEFIPartitions()
 				m.efiPartitions = append(m.efiPartitions, "Create New EFI Partition (1GB)")
@@ -573,14 +579,33 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 	return func() tea.Msg {
 		switch stepIdx {
 		case 0:
-			requiredTools := []string{"ykman", "pamu2fcfg", "systemd-cryptenroll"}
+			requiredTools := []string{"ykman", "pamu2fcfg", "systemd-cryptenroll", "git"}
 			for _, requiredTool := range requiredTools {
 				if _, err := exec.LookPath(requiredTool); err != nil {
-					return errMsg{err: fmt.Errorf("required YubiKey/FIDO2 tool missing or inaccessible: %s (%v)", requiredTool, err)}
+					return errMsg{err: fmt.Errorf("required installer tool missing or inaccessible: %s (%v)", requiredTool, err)}
 				}
 			}
-			time.Sleep(300 * time.Millisecond)
-			return stepCompleteMsg(stepIdx)
+			exec.Command("nmcli", "radio", "wifi", "on").Run()
+			if m.wifiSSID != "Manual Entry" && m.wifiSSID != "" {
+				if out, err := exec.Command("nmcli", "dev", "wifi", "connect", m.wifiSSID, "password", m.wifiPass).CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("wifi connection failed: %v\\nOutput: %s", err, string(out))}
+				}
+			}
+			tempDir, err := os.MkdirTemp("/tmp", "nix-core-bootstrap-*")
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to create temporary nix-core directory: %v", err)}
+			}
+			repoDir := filepath.Join(tempDir, "nix-core")
+			if out, err := exec.Command("git", "clone", "--depth", "1", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\\nOutput: %s", err, string(out))}
+			}
+			hosts, err := discoverHosts(repoDir)
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
+			}
+			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
 		case 1:
 			disk := m.targetDisk
 			if m.targetEFIDisk != "" {
@@ -655,27 +680,8 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			exec.Command("partprobe", disk).Run()
 			return stepCompleteMsg(stepIdx)
 		case 2:
-			exec.Command("nmcli", "radio", "wifi", "on").Run()
-			if m.wifiSSID != "Manual Entry" && m.wifiSSID != "" {
-				if out, err := exec.Command("nmcli", "dev", "wifi", "connect", m.wifiSSID, "password", m.wifiPass).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("wifi connection failed: %v\nOutput: %s", err, string(out))}
-				}
-			}
-			tempDir, err := os.MkdirTemp("/tmp", "nix-core-bootstrap-*")
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to create temporary nix-core directory: %v", err)}
-			}
-			repoDir := filepath.Join(tempDir, "nix-core")
-			if out, err := exec.Command("git", "clone", "--depth", "1", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
-			}
-			hosts, err := discoverHosts(repoDir)
-			if err != nil {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
-			}
-			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
+			// Network setup and host discovery are completed before disk partitioning.
+			return stepCompleteMsg(stepIdx)
 		case 3:
 			cmd := exec.Command("ykman", "list")
 			out, err := cmd.CombinedOutput()

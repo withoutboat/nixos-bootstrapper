@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 23 (Refresh deployment flake inputs)"
+var BuildDate = "version 25 (Update only first-party flake inputs)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -638,16 +638,32 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 	}
 }
 
-func deploymentFlakeUpdateArgs() []string {
-	// Update every input in the root flake lock graph. This also refreshes
-	// transitive inputs and avoids maintaining a hand-picked input list.
-	return []string{"flake", "update"}
+func deploymentFlakeUpdateCommands() [][]string {
+	// Always refresh our own repositories, but keep third-party inputs pinned
+	// so unrelated package versions and derivation hashes remain stable.
+	return [][]string{
+		{"flake", "update", "--refresh", "nix-home"},
+		{"flake", "update", "--refresh", "nix-home/nix-neovim", "nix-home/nix-hyprland"},
+	}
 }
 
 func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
-	cmd := exec.Command("nix", deploymentFlakeUpdateArgs()...)
-	cmd.Dir = repoDir
-	return cmd.CombinedOutput()
+	var output strings.Builder
+
+	for _, args := range deploymentFlakeUpdateCommands() {
+		cmd := exec.Command("nix", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		output.WriteString("$ nix ")
+		output.WriteString(strings.Join(args[1:], " "))
+		output.WriteByte('\n')
+		output.Write(out)
+		if err != nil {
+			return []byte(output.String()), fmt.Errorf("nix %s: %w", strings.Join(args[1:], " "), err)
+		}
+	}
+
+	return []byte(output.String()), nil
 }
 
 func (m *model) runStep(stepIdx int) tea.Cmd {
@@ -675,6 +691,13 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
 			}
+			appendCrashLog(m.crashLogPath, "🔄 Resolving deployment flake inputs before any destructive disk operation...")
+			if out, err := refreshDeploymentFlakeInputs(repoDir); err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs before disk partitioning: %v\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, "✅ First-party nix-home, nix-neovim and nix-hyprland inputs refreshed; third-party lock entries preserved.")
+
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {
 				_ = os.RemoveAll(tempDir)
@@ -840,12 +863,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if out, err := exec.Command("cp", filepath.Join("/mnt/etc/nixos", "configuration.nix"), hostPaths.Configuration).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
-
-			appendCrashLog(m.crashLogPath, "🔄 Updating all deployment flake inputs (full flake.lock graph)...")
-			if out, err := refreshDeploymentFlakeInputs(nixCoreDir); err != nil {
-				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs: %v\nOutput: %s", err, string(out))}
-			}
-			appendCrashLog(m.crashLogPath, "✅ Updated all root and transitive flake inputs in nix-core/flake.lock.")
 
 			buildDir, err := os.MkdirTemp("/tmp", "nix-build-flake-*")
 			if err != nil {

@@ -497,7 +497,8 @@ func (m model) View() string {
 		s.WriteString(" [ " + focusedStyle.Render("R") + " ] Hot-reload runner using latest GitHub release\n")
 		s.WriteString(" [ " + focusedStyle.Render("U") + " ] Retry crash-log upload using YubiKey\n")
 		s.WriteString(" [ " + errorStyle.Render("Q") + " ] Terminate deployment process\n")
-		if m.uploadURL != "" {			s.WriteString(successStyle.Render("Crash log uploaded: "+m.uploadURL) + "\n")
+		if m.uploadURL != "" {
+			s.WriteString(successStyle.Render("Crash log uploaded: "+m.uploadURL) + "\n")
 		} else if m.uploadErr != nil {
 			s.WriteString(errorStyle.Render("Crash-log upload failed: "+m.uploadErr.Error()) + "\n")
 		}
@@ -998,7 +999,8 @@ func getAvailableDisks() []string {
 	}
 	var disks []string
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	for _, line := range lines {		if !strings.Contains(line, "loop") && strings.TrimSpace(line) != "" {
+	for _, line := range lines {
+		if !strings.Contains(line, "loop") && strings.TrimSpace(line) != "" {
 			disks = append(disks, strings.TrimSpace(line))
 		}
 	}

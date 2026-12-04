@@ -67,7 +67,7 @@ Replace `N` with your USB disk number from `diskutil list` (for example, `disk2`
 
 The bootstrapper clones `nix-core` after connecting to Wi-Fi, lists its host directories automatically, and reuses that clone for installation. The `iso-installer` directory is excluded.
 
-Before deployment, it refreshes only first-party inputs: `nix-home`, `nix-home/nix-neovim`, and `nix-home/nix-hyprland`. It does not update the complete lock graph, so external inputs such as `nixpkgs`, Home Manager, NixVim, and other third-party dependencies remain pinned. The selected host is then evaluated before `nixos-install`. After generating the host's hardware/runtime configuration, it evaluates the selected `nixosConfigurations.<host>.config.system.build.toplevel.drvPath` and stops with the evaluation output if that configuration is invalid.
+Before any destructive disk operation, the bootstrapper refreshes only first-party inputs: `nix-home`, `nix-home/nix-neovim`, and `nix-home/nix-hyprland`. It does not update the complete lock graph, so external inputs such as `nixpkgs`, Home Manager, NixVim, and other third-party dependencies remain pinned. After generating the host's hardware/runtime configuration, it evaluates the selected `nixosConfigurations.<host>.config.system.build.toplevel.drvPath` and stops with the evaluation output if that configuration is invalid.
 4. Confirm installation and wait for completion.
 
 ⚠️ The selected target disk is erased during installation.

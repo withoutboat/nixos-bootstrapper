@@ -497,8 +497,7 @@ func (m model) View() string {
 		s.WriteString(" [ " + focusedStyle.Render("R") + " ] Hot-reload runner using latest GitHub release\n")
 		s.WriteString(" [ " + focusedStyle.Render("U") + " ] Retry crash-log upload using YubiKey\n")
 		s.WriteString(" [ " + errorStyle.Render("Q") + " ] Terminate deployment process\n")
-		if m.uploadURL != "" {
-			s.WriteString(successStyle.Render("Crash log uploaded: "+m.uploadURL) + "\n")
+		if m.uploadURL != "" {			s.WriteString(successStyle.Render("Crash log uploaded: "+m.uploadURL) + "\n")
 		} else if m.uploadErr != nil {
 			s.WriteString(errorStyle.Render("Crash-log upload failed: "+m.uploadErr.Error()) + "\n")
 		}
@@ -639,9 +638,11 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 }
 
 func deploymentFlakeUpdateArgs() []string {
-	// Update every input in the root flake lock graph. This also refreshes
-	// transitive inputs and avoids maintaining a hand-picked input list.
-	return []string{"flake", "update"}
+	// Refresh every input in the root flake lock graph, including transitive
+	// inputs from nix-home, nix-neovim, nix-hyprland and their dependencies.
+	// --refresh prevents stale cached GitHub refs from keeping an old source
+	// revision in the generated deployment lock file.
+	return []string{"flake", "update", "--refresh"}
 }
 
 func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
@@ -997,8 +998,7 @@ func getAvailableDisks() []string {
 	}
 	var disks []string
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	for _, line := range lines {
-		if !strings.Contains(line, "loop") && strings.TrimSpace(line) != "" {
+	for _, line := range lines {		if !strings.Contains(line, "loop") && strings.TrimSpace(line) != "" {
 			disks = append(disks, strings.TrimSpace(line))
 		}
 	}

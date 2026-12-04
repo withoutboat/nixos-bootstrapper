@@ -384,6 +384,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, checkMsgChannel(m.msgChan)
 		case hostsLoadedMsg:
 			if len(msg.hosts) == 0 {
+				_ = os.RemoveAll(filepath.Dir(msg.repoDir))
 				m.err = fmt.Errorf("nix-core/hosts contains no selectable host directories")
 				m.state = stateFailed
 				return m, nil

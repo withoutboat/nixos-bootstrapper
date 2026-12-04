@@ -475,6 +475,9 @@ func (m model) View() string {
 	if m.state == stateSelectDisk {
 		s.WriteString(errorStyle.Render(" WARNING: SELECTED DISK WILL BE COMPLETELY WIPED!\n"))
 		s.WriteString(" Select Target Installation Disk:\n")
+		if len(m.disks) == 0 {
+			s.WriteString(errorStyle.Render("  No suitable disks found. Check the connected storage devices.\n"))
+		}
 		for i, disk := range m.disks {
 			if m.selectedDisk == i {
 				s.WriteString(focusedStyle.Render(fmt.Sprintf("  ➔  %s\n", disk)))

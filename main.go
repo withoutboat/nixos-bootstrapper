@@ -1511,6 +1511,7 @@ func main() {
 		os.Exit(1)
 	}
 	if updated {
+		updatedBinary = persistUpdatedBootstrapper(updatedBinary)
 		if err := syscall.Exec(updatedBinary, os.Args, os.Environ()); err != nil {
 			fmt.Fprintf(os.Stderr, "[FATAL] Could not restart with updated bootstrapper: %v\n", err)
 			os.Exit(1)
@@ -1546,7 +1547,7 @@ func main() {
 		if statePath != "" {
 			env = append(env, hotReloadStateEnv+"="+statePath)
 		}
-		err = syscall.Exec(m.newBinaryPath, os.Args, env)
+		err = syscall.Exec(persistUpdatedBootstrapper(m.newBinaryPath), os.Args, env)
 		if err != nil {
 			if statePath != "" {
 				_ = os.Remove(statePath)

@@ -942,6 +942,10 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\\nOutput: %s", err, string(out))}
 			}
 
+			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\\nOutput: %s", err, string(commit))}
+			}
 			trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\\nOutput: %s", err, string(trackedFiles))}
@@ -955,13 +959,10 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			for _, requiredPath := range requiredTrackedPaths {
 				if !containsString(tracked, requiredPath) {
-					return errMsg{err: fmt.Errorf("deployment Git commit %s does not contain required path %s", "unknown", requiredPath)}
+					return errMsg{err: fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), requiredPath)}
 				}
 			}
-			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\\nOutput: %s", err, string(commit))}
-			}
+
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", nixCoreDir, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
 			buildDir := ""
@@ -977,8 +978,8 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				diagnosticCmd.Env = evalCmd.Env
 				diagnosticOut, diagnosticErr := diagnosticCmd.CombinedOutput()
 				return errMsg{err: fmt.Errorf(
-					"selected host configuration evaluation failed before nixos-install: %v\nOutput: %s\nFlake output diagnostic (error: %v): %s\nBuild snapshot retained at %s",
-					err, string(out), diagnosticErr, string(diagnosticOut), buildDir,
+					"selected host configuration evaluation failed before nixos-install: %v\nOutput: %s\nFlake output diagnostic (error: %v): %s\nDeployment repository retained at %s",
+					err, string(out), diagnosticErr, string(diagnosticOut), nixCoreDir,
 				)}
 			}
 			appendCrashLog(m.crashLogPath, "✅ Selected host configuration evaluated successfully.")
@@ -1077,7 +1078,7 @@ func (m model) finishInstallCmd(homeDir, buildDir string) tea.Cmd {
 		}
 		appendCrashLog(m.crashLogPath, "✅ U2F mapping generated and verified successfully.")
 		_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
-		_ = exec.Command("rm", "-rf", buildDir).Run()
+		if buildDir != "" {\n\t\t\t_ = os.RemoveAll(buildDir)\n\t\t}
 		if m.nixCoreDir != "" {
 			_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
 		}

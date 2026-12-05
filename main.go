@@ -1345,7 +1345,7 @@ func nixStringLiteral(value string) string {
 		case '"':
 			escaped.WriteString("\\\"")
 		case '\n':
-			escaped.WriteString("\n")
+			escaped.WriteString("\\n")
 		case '\r':
 			escaped.WriteString("\\r")
 		case '\t':

@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 33 (Persistent multi-repo workspace)"
+var BuildDate = "version 34 (Pre-install Nix validation and build)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -137,14 +137,14 @@ func initialModel(restored hotReloadState) model {
 		disks:        getAvailableDisks(),
 		selectedHost: 0,
 		steps: []installStep{
-			{name: "Detect hardware storage & YubiKey presence", log: "Pending..."},
-			{name: "Partition & Mount Target Disk", log: "Pending..."},
-			{name: "Connect to Wi-Fi Network", log: "Pending..."},
-			{name: "Extract YubiKey metadata for dynamic salt", log: "Pending..."},
-			{name: "Generate deterministic transient age key (Argon2id)", log: "Pending..."},
-			{name: "Provision YubiKey Slot 2 (Challenge-Response)", log: "Pending..."},
-			{name: "Generate runtime Hardware Configuration", log: "Pending..."},
-			{name: "Execute secure encrypted nixos-install deployment", log: "Pending..."},
+			{name: "Prepare workspace and clone repositories", log: "Pending..."},
+			{name: "Validate YubiKey and extract serial", log: "Pending..."},
+			{name: "Generate transient age key", log: "Pending..."},
+			{name: "Generate runtime hardware configuration", log: "Pending..."},
+			{name: "Validate flake, evaluate and build system", log: "Pending..."},
+			{name: "Provision YubiKey challenge-response", log: "Pending..."},
+			{name: "Partition and mount target disk", log: "Pending..."},
+			{name: "Install NixOS and persist workspace", log: "Pending..."},
 		},
 		progress:  progress.New(progress.WithDefaultGradient()),
 		textInput:     ti,
@@ -646,6 +646,129 @@ func containsString(values []string, target string) bool {
 	return false
 }
 
+
+type nixCheckCommand struct {
+	name string
+	args []string
+}
+
+func commitDeploymentConfiguration(repoDir, host string) error {
+	hostPaths, err := ensureHostPaths(repoDir, host)
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{hostPaths.Default, hostPaths.Hardware, hostPaths.Configuration} {
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("required host file missing before preflight commit: %s (%w)", path, err)
+		}
+	}
+	gitDir := func(args ...string) *exec.Cmd {
+		return exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+	}
+	for _, args := range [][]string{
+		{"config", "user.name", "bootstrapper"},
+		{"config", "user.email", "boot@strapper.org"},
+	} {
+		if output, err := gitDir(args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to configure deployment repository Git identity: %w\nOutput: %s", err, string(output))
+		}
+	}
+	if output, err := gitDir("add", "-A").CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to stage deployment configuration: %w\nOutput: %s", err, string(output))
+	}
+	status, err := gitDir("status", "--porcelain").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to inspect deployment repository status: %w\nOutput: %s", err, string(status))
+	}
+	if strings.TrimSpace(string(status)) != "" {
+		if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to commit deployment configuration: %w\nOutput: %s", err, string(output))
+		}
+	}
+	commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to resolve deployment repository commit: %w\nOutput: %s", err, string(commit))
+	}
+	trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to inspect deployment Git tree: %w\nOutput: %s", err, string(trackedFiles))
+	}
+	tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
+	required := []string{
+		"flake.nix",
+		filepath.ToSlash(filepath.Join("hosts", host, "default.nix")),
+		filepath.ToSlash(filepath.Join("hosts", host, "hardware.nix")),
+		filepath.ToSlash(filepath.Join("hosts", host, "configuration.nix")),
+	}
+	for _, path := range required {
+		if !containsString(tracked, path) {
+			return fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), path)
+		}
+	}
+	return nil
+}
+
+// runNixPreflight validates the selected host and builds its system closure without
+// touching the target disk. The same function is used by installation and --check.
+func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
+	if err := validateHostName(host); err != nil {
+		return err
+	}
+	for _, name := range []string{"default.nix", "hardware.nix", "configuration.nix"} {
+		path := filepath.Join(repoDir, "hosts", host, name)
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("preflight requires %s: %w", path, err)
+		}
+	}
+	if _, err := os.Stat(ageKeyPath); err != nil {
+		return fmt.Errorf("preflight age key is unavailable at %s: %w", ageKeyPath, err)
+	}
+
+	systemAttr := fmt.Sprintf(".#nixosConfigurations.%s.config.system.build.toplevel", host)
+	overrides := []string{
+		"--override-input", "nix-home", "path:/root/nix/nix-home",
+		"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
+		"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
+	}
+	checks := []nixCheckCommand{
+		{
+			name: "flake evaluation",
+			args: []string{"flake", "check", "--no-build", "--no-write-lock-file", "--show-trace"},
+		},
+		{
+			name: "system derivation evaluation",
+			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
+		},
+		{
+			name: "system closure build",
+			args: []string{"build", systemAttr, "--no-link", "--no-write-lock-file", "--print-build-logs", "--show-trace"},
+		},
+	}
+
+	for _, check := range checks {
+		args := append(append([]string{}, check.args...), overrides...)
+		cmd := exec.Command("nix", args...)
+		cmd.Dir = repoDir
+		cmd.Env = append(os.Environ(),
+			"SOPS_AGE_KEY_FILE="+ageKeyPath,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=safe.directory",
+			"GIT_CONFIG_VALUE_0=*",
+		)
+		output, err := cmd.CombinedOutput()
+		if logPath != "" {
+			appendCrashLog(logPath, fmt.Sprintf("🧪 Nix preflight: %s", check.name))
+			if len(output) > 0 {
+				appendCrashLog(logPath, string(output))
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("Nix preflight failed during %s: %w\n%s", check.name, err, strings.TrimSpace(string(output)))
+		}
+	}
+	return nil
+}
+
 func (m *model) runStep(stepIdx int) tea.Cmd {
 	return func() tea.Msg {
 		switch stepIdx {
@@ -689,7 +812,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
 			}
 			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
-		case 1:
+		case 6:
 			disk := m.targetDisk
 			if m.targetEFIDisk != "" {
 				efiRoot := m.targetEFIRoot
@@ -746,9 +869,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			if m.targetEFIDisk == "" {
 				bootPart := partitionPath(disk, bootPartNum)
-				exec.Command("mkdir", "-p", "/mnt/boot").Run()
-				if out, err := exec.Command("mount", bootPart, "/mnt/boot").CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to mount boot: %v\nOutput: %s", err, string(out))}
+				exec.Command("mkdir", "-p", "/mnt/efi").Run()
+				if out, err := exec.Command("mount", bootPart, "/mnt/efi").CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to mount EFI: %v\nOutput: %s", err, string(out))}
 				}
 			} else {
 				exec.Command("mkdir", "-p", "/mnt/efi").Run()
@@ -762,10 +885,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			exec.Command("partprobe", disk).Run()
 			return stepCompleteMsg(stepIdx)
-		case 2:
-			// Network setup and host discovery are completed before disk partitioning.
-			return stepCompleteMsg(stepIdx)
-		case 3:
+		case 1:
 			cmd := exec.Command("ykman", "list")
 			out, err := cmd.CombinedOutput()
 			if err != nil {
@@ -781,7 +901,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to extract YubiKey serial from ykman output: %q", strings.TrimSpace(string(out)))}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 4:
+		case 2:
 			salt := []byte("yubikey-salt-" + m.yubiSerial)
 			rawKey := argon2.IDKey([]byte(m.masterPhrase), salt, 3, 64*1024, 4, 64)
 			hashed := sha256.Sum256(rawKey)
@@ -790,22 +910,41 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to drop transient age target into RAM sandbox: %v", err)}
 			}
 			return stepCompleteMsg(stepIdx)
+		case 4:
+			if err := commitDeploymentConfiguration(m.nixCoreDir, m.hosts[m.selectedHost]); err != nil {
+				return errMsg{err: err}
+			}
+			if err := runNixPreflight(m.nixCoreDir, m.hosts[m.selectedHost], "/tmp/age.key", m.crashLogPath); err != nil {
+				return errMsg{err: err}
+			}
+			return stepCompleteMsg(stepIdx)
 		case 5:
 			out, err := exec.Command("ykman", "otp", "chalresp", "--generate", "2", "-f").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to program hardware token slots: %v\nOutput: %s", err, string(out))}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 6:
+		case 3:
 			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
-			out, err := exec.Command("nixos-generate-config", "--root", "/mnt", "--show-hardware-config").CombinedOutput()
+			out, err := exec.Command("nixos-generate-config", "--no-filesystems", "--show-hardware-config").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("hardware topology inspection failed: %v\nOutput: %s", err, string(out))}
 			}
-			configStr := string(out)
+			efiDevice := "/dev/disk/by-partlabel/boot"
+			if m.targetEFIDisk != "" {
+				uuid, uuidErr := exec.Command("blkid", "-s", "UUID", "-o", "value", m.targetEFIDisk).CombinedOutput()
+				if uuidErr != nil || strings.TrimSpace(string(uuid)) == "" {
+					return errMsg{err: fmt.Errorf("failed to resolve UUID for selected EFI partition %s: %v\nOutput: %s", m.targetEFIDisk, uuidErr, string(uuid))}
+				}
+				efiDevice = filepath.Join("/dev/disk/by-uuid", strings.TrimSpace(string(uuid)))
+			}
+			configStr, err := appendTargetFilesystemConfiguration(string(out), efiDevice)
+			if err != nil {
+				return errMsg{err: err}
+			}
 			cpuProfile := detectCPU()
 			gpuProfile := detectGPU()
 			nvidiaOpen := isNvidiaOpenCapable()
@@ -846,21 +985,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			gitDir := func(args ...string) *exec.Cmd {
 				return exec.Command("git", append([]string{"-C", m.nixCoreDir}, args...)...)
 			}
-			for _, args := range [][]string{
-				{"config", "user.name", "bootstrapper"},
-				{"config", "user.email", "boot@strapper.org"},
-			} {
-				if out, err := gitDir(args...).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\nOutput: %s", err, string(out))}
-				}
-			}
-			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\nOutput: %s", err, string(out))}
-			}
-			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\nOutput: %s", err, string(out))}
-			}
-
 			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\nOutput: %s", err, string(commit))}
@@ -1195,6 +1319,29 @@ func getWiFiNetworks() []string {
 	return ssids
 }
 
+func appendTargetFilesystemConfiguration(hardwareConfig, efiDevice string) (string, error) {
+	config := strings.TrimSpace(hardwareConfig)
+	if !strings.HasSuffix(config, "}") {
+		return "", fmt.Errorf("generated hardware configuration has no closing module brace")
+	}
+	config = strings.TrimSuffix(config, "}")
+	config += fmt.Sprintf(`
+
+  fileSystems."/" = {
+    device = "/dev/mapper/cryptroot";
+    fsType = "ext4";
+  };
+
+  fileSystems."/efi" = {
+    device = %s;
+    fsType = "vfat";
+    options = [ "fmask=0022" "dmask=0022" ];
+  };
+}
+`, nixStringLiteral(efiDevice))
+	return config, nil
+}
+
 func renderRuntimeConfiguration(spec runtimeSpec, intelID, nvidiaID string) string {
 	return fmt.Sprintf(`{ ... }:
 {
@@ -1252,6 +1399,18 @@ func nixStringLiteral(value string) string {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--check" {
+		if err := commitDeploymentConfiguration("/root/nix/nix-core", os.Args[2]); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to prepare host configuration for Nix preflight: %v\n", err)
+			os.Exit(1)
+		}
+		if err := runNixPreflight("/root/nix/nix-core", os.Args[2], "/tmp/age.key", ""); err != nil {
+			fmt.Fprintf(os.Stderr, "Nix preflight failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Nix preflight passed: flake evaluation, system evaluation and build succeeded.")
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "--upload-crash-log" {
 		if err := uploadCrashLog(os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintf(os.Stderr, "Crash-log upload failed: %v\n", err)

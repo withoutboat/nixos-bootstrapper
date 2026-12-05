@@ -156,13 +156,13 @@ func downloadLatestReleaseBinary(force bool) (string, string, bool, error) {
 }
 
 func ensureLatestBootstrapper() (string, bool, error) {
- fmt.Printf("[UPDATE] Checking latest bootstrapper release (current: %s)...\\n", Version)
+ fmt.Printf("[UPDATE] Checking latest bootstrapper release (current: %s)...\n", Version)
  binaryPath, latest, updated, err := downloadLatestReleaseBinary(false)
  if err != nil { return "", false, err }
  if !updated {
-  fmt.Printf("[UPDATE] Bootstrapper is up to date (%s).\\n", latest)
+  fmt.Printf("[UPDATE] Bootstrapper is up to date (%s).\n", latest)
   return "", false, nil
  }
- fmt.Printf("[UPDATE] Verified and downloaded %s. Restarting with the updated binary...\\n", latest)
+ fmt.Printf("[UPDATE] Verified and downloaded %s. Restarting with the updated binary...\n", latest)
  return binaryPath, true, nil
 }

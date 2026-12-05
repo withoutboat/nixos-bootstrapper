@@ -339,8 +339,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			case "enter":
 				m.masterPhrase = m.textInput.Value()
-				if len(strings.TrimSpace(m.masterPhrase)) < 8 {
-					m.err = fmt.Errorf("passphrase metrics suboptimal: minimum 8 characters required")
+				if err := validateMasterPassphrase(m.masterPhrase); err != nil {
+					m.err = err
 					m.state = stateFailed
 					return m, nil
 				}
@@ -820,6 +820,15 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
 		case 6:
+			// Encryption is a hard installation invariant. Validate again here,
+			// immediately before the first destructive operation, so no alternate
+			// state transition can wipe or install to an unencrypted target.
+			if err := validateMasterPassphrase(m.masterPhrase); err != nil {
+				return errMsg{err: fmt.Errorf("refusing to prepare target disk without a valid LUKS passphrase: %w", err)}
+			}
+			if strings.TrimSpace(m.targetDisk) == "" {
+				return errMsg{err: fmt.Errorf("refusing encrypted installation: target disk is not selected")}
+			}
 			disk := m.targetDisk
 			if m.targetEFIDisk != "" {
 				efiRoot := m.targetEFIRoot
@@ -979,6 +988,8 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			return stepCompleteMsg(stepIdx)
 		case 7:
+			// Re-verify the live mapper and /mnt mount immediately before any
+			// target writes and before invoking nixos-install.
 			if err := verifyEncryptedMount(); err != nil {
 				return errMsg{err: fmt.Errorf("refusing to run nixos-install without an encrypted root mounted at /mnt: %w", err)}
 			}
@@ -1152,6 +1163,13 @@ func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 		}
 		return stepCompleteMsg(7)
 	}
+}
+
+func validateMasterPassphrase(passphrase string) error {
+	if len(strings.TrimSpace(passphrase)) < 8 {
+		return fmt.Errorf("LUKS passphrase must contain at least 8 non-whitespace characters")
+	}
+	return nil
 }
 
 func parseCryptsetupDevice(status string) (string, error) {

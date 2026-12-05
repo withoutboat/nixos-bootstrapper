@@ -192,3 +192,20 @@ func TestDiscoverHostsUsesDirectoriesAndExcludesISOInstaller(t *testing.T) {
 		t.Fatalf("expected hosts %v, got %v", want, got)
 	}
 }
+
+
+func TestValidateMasterPassphrase(t *testing.T) {
+	valid := []string{"12345678", "  secure passphrase  "}
+	for _, passphrase := range valid {
+		if err := validateMasterPassphrase(passphrase); err != nil {
+			t.Errorf("expected passphrase %q to be accepted: %v", passphrase, err)
+		}
+	}
+
+	invalid := []string{"", "       ", "short", "  1234567  "}
+	for _, passphrase := range invalid {
+		if err := validateMasterPassphrase(passphrase); err == nil {
+			t.Errorf("expected passphrase %q to be rejected", passphrase)
+		}
+	}
+}

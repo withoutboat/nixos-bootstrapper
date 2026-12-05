@@ -69,13 +69,11 @@ The bootstrapper clones `nix-core` after connecting to Wi-Fi, lists its host dir
 
 After cloning the first-party repositories and selecting a host, the bootstrapper generates hardware/kernel details with `nixos-generate-config --no-filesystems`, then adds the planned target layout explicitly: encrypted ext4 root at `/dev/mapper/cryptroot` and EFI at `/efi`. For an existing EFI partition its UUID is resolved before installation; for a newly created partition the stable GPT partlabel is used. The partitioner mounts EFI at `/mnt/efi` in both cases, matching the host profiles. This avoids accidentally capturing the Live ISO's mounted filesystems in the target configuration.
 
-Before touching the target disk, it runs three Nix preflight checks against the exact local workspace and the same first-party input overrides used for installation:
+Before touching the target disk, the bootstrapper performs one Nix preflight check against the exact local workspace and the same first-party input overrides used for installation:
 
-1. `nix flake check --no-build --no-write-lock-file --show-trace` — evaluates the flake without building its checks.
-2. `nix eval ...system.build.toplevel.drvPath --no-write-lock-file` — evaluates the selected host's final system derivation.
-3. `nix build ...system.build.toplevel --no-link --no-write-lock-file` — builds the complete system closure without installing it.
+- `nix eval ...system.build.toplevel.drvPath --no-write-lock-file --show-trace` — evaluates the selected host's final system derivation without building its system closure or walking unrelated flake outputs.
 
-Only after all three checks pass does the bootstrapper provision the YubiKey slot, partition/format the target disk, persist the workspace, and run `nixos-install`. Third-party inputs remain pinned; the first-party repositories are supplied through local `--override-input` paths.
+The complete system closure is built only once, by `nixos-install`. This avoids duplicating the expensive build during preflight. Third-party inputs remain pinned; the first-party repositories are supplied through local `--override-input` paths.
 
 The same checks can be rerun without starting an installation, provided the workspace, generated host files, and transient age key are still present in the current Live ISO session:
 
@@ -90,7 +88,7 @@ This command does not partition disks or install NixOS.
 
 ## Non-destructive Nix preflight
 
-The installer automatically runs flake evaluation, selected-system derivation evaluation, and a full system closure build before any disk operation. To rerun those checks manually in the same Live ISO session after the host configuration and `/tmp/age.key` have been generated:
+The installer automatically evaluates the selected host's system derivation before any disk operation. The full system closure is built later by `nixos-install`. To rerun the non-destructive evaluation check manually in the same Live ISO session after the host configuration and `/tmp/age.key` have been generated:
 
 ```bash
 nixos-bootstrapper --check <host>

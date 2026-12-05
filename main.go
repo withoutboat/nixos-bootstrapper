@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 26 (Preflight NixOS host outputs before disk operations)"
+var BuildDate = "version 29 (Evaluate the exact preflighted nix-core clone)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -111,12 +111,10 @@ type yubiEnrollRequestMsg struct {
 	cmd      *exec.Cmd
 	passFile string
 	homeDir  string
-	buildDir string
 }
 type yubiEnrollFinishedMsg struct {
 	err      error
 	homeDir  string
-	buildDir string
 }
 type triggerRestartMsg struct{ binaryPath string }
 type uploadFinishedMsg struct {
@@ -438,7 +436,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
 				_ = os.Remove(msg.passFile)
 				return yubiEnrollFinishedMsg{
-					err: err, homeDir: msg.homeDir, buildDir: msg.buildDir,
+					err: err, homeDir: msg.homeDir,
 				}
 			})
 		case yubiEnrollFinishedMsg:
@@ -448,7 +446,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
 			m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
-			return m, m.finishInstallCmd(msg.homeDir, msg.buildDir)
+			return m, m.finishInstallCmd(msg.homeDir)
 		case hostsLoadedMsg:
 			if len(msg.hosts) == 0 {
 				_ = os.RemoveAll(filepath.Dir(msg.repoDir))
@@ -731,6 +729,23 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
 			}
+			cloneCommit, err := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").CombinedOutput()
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to resolve cloned nix-core revision: %v\nOutput: %s", err, string(cloneCommit))}
+			}
+			remoteHead, err := exec.Command("git", "-C", repoDir, "ls-remote", "origin", "HEAD").CombinedOutput()
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to resolve nix-core origin HEAD: %v\nOutput: %s", err, string(remoteHead))}
+			}
+			remoteFields := strings.Fields(string(remoteHead))
+			if len(remoteFields) == 0 || remoteFields[0] != strings.TrimSpace(string(cloneCommit)) {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("cloned nix-core revision %s does not match origin HEAD %q; refusing to continue with a stale repository", strings.TrimSpace(string(cloneCommit)), strings.TrimSpace(string(remoteHead)))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Cloned nix-core origin HEAD: %s", strings.TrimSpace(string(cloneCommit))))
+
 			appendCrashLog(m.crashLogPath, "🔄 Resolving deployment flake inputs before any destructive disk operation...")
 			if out, err := refreshDeploymentFlakeInputs(repoDir); err != nil {
 				_ = os.RemoveAll(tempDir)
@@ -895,13 +910,10 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if m.nixCoreDir == "" {
 				return errMsg{err: fmt.Errorf("nix-core repository is unavailable; host discovery must complete before deployment")}
 			}
-			if out, err := exec.Command("cp", "-a", m.nixCoreDir, nixCoreDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to copy discovered nix-core repository: %v\nOutput: %s", err, string(out))}
-			}
 			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-home.git", nixHomeDir).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to clone nix-home: %v\nOutput: %s", err, string(out))}
 			}
-			hostPaths, err := ensureHostPaths(nixCoreDir, m.hosts[m.selectedHost])
+			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
@@ -912,36 +924,63 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
 
-			buildDir, err := os.MkdirTemp("/tmp", "nix-build-flake-*")
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to create secure temp build dir: %v", err)}
-			}
-			if out, err := exec.Command("cp", "-r", nixCoreDir+"/.", buildDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to copy nix-core to build dir: %v\nOutput: %s", err, string(out))}
-			}
-			hostBuildPaths, err := buildHostPaths(buildDir, m.hosts[m.selectedHost])
+			hostBuildPaths, err := buildHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
-			_ = exec.Command("rm", "-rf", filepath.Join(buildDir, ".git")).Run()
-			_ = exec.Command("find", buildDir, "-name", ".gitignore", "-type", "f", "-delete").Run()
-			exec.Command("git", "-C", buildDir, "add", "-A").Run()
-			exec.Command("git", "-C", buildDir, "init").Run()
-			exec.Command("git", "-C", buildDir, "config", "user.name", "bootstrapper").Run()
-			exec.Command("git", "-C", buildDir, "config", "user.email", "boot@strapper.org").Run()
-			if out, err := exec.Command("git", "-C", buildDir, "add", "-A").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to git add: %v\nOutput: %s", err, string(out))}
-			}
 			for _, requiredPath := range []string{hostBuildPaths.Default, hostBuildPaths.Hardware, hostBuildPaths.Configuration} {
 				if _, err := os.Stat(requiredPath); err != nil {
-					return errMsg{err: fmt.Errorf("required host file missing from buildDir: %s (%v)", requiredPath, err)}
+					return errMsg{err: fmt.Errorf("required host file missing from deployment repository: %s (%v)", requiredPath, err)}
 				}
 			}
-			if out, err := exec.Command("git", "-C", buildDir, "commit", "-m", "stable-deterministic-deploy").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to git commit: %v\nOutput: %s", err, string(out))}
+
+			// Keep the original clone's Git metadata and history. Reinitializing a
+			// synthetic repository here can silently change the flake source Nix sees.
+			gitDir := func(args ...string) *exec.Cmd {
+				return exec.Command("git", append([]string{"-C", m.nixCoreDir}, args...)...)
 			}
+			for _, args := range [][]string{
+				{"config", "user.name", "bootstrapper"},
+				{"config", "user.email", "boot@strapper.org"},
+			} {
+				if out, err := gitDir(args...).CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\nOutput: %s", err, string(out))}
+				}
+			}
+			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\nOutput: %s", err, string(out))}
+			}
+			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\nOutput: %s", err, string(out))}
+			}
+
+			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\nOutput: %s", err, string(commit))}
+			}
+			trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\nOutput: %s", err, string(trackedFiles))}
+			}
+			tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
+			requiredTrackedPaths := []string{
+				"flake.nix",
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "default.nix")),
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "hardware.nix")),
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "configuration.nix")),
+			}
+			for _, requiredPath := range requiredTrackedPaths {
+				if !containsString(tracked, requiredPath) {
+					return errMsg{err: fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), requiredPath)}
+				}
+			}
+
+			if out, err := exec.Command("cp", "-a", m.nixCoreDir, nixCoreDir).CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to persist deployment nix-core repository: %v\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", m.nixCoreDir, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
-			flakeRef := fmt.Sprintf("git+file://%s", buildDir)
+			flakeRef := fmt.Sprintf("git+file://%s", m.nixCoreDir)
 			targetFlake := fmt.Sprintf("%s#%s", flakeRef, m.hosts[m.selectedHost])
 
 			appendCrashLog(m.crashLogPath, "🔎 Evaluating selected NixOS host configuration before nixos-install...")
@@ -953,8 +992,8 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				diagnosticCmd.Env = evalCmd.Env
 				diagnosticOut, diagnosticErr := diagnosticCmd.CombinedOutput()
 				return errMsg{err: fmt.Errorf(
-					"selected host configuration evaluation failed before nixos-install: %v\nOutput: %s\nFlake output diagnostic (error: %v): %s\nBuild snapshot retained at %s",
-					err, string(out), diagnosticErr, string(diagnosticOut), buildDir,
+					"selected host configuration evaluation failed before nixos-install: %v\nOutput: %s\nFlake output diagnostic (error: %v): %s\nDeployment repository retained at %s",
+					err, string(out), diagnosticErr, string(diagnosticOut), m.nixCoreDir,
 				)}
 			}
 			appendCrashLog(m.crashLogPath, "✅ Selected host configuration evaluated successfully.")
@@ -970,7 +1009,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
 			msgChan := make(chan tea.Msg)
-			go func(ch chan tea.Msg, homeDir string, bDir string) {
+			go func(ch chan tea.Msg, homeDir string) {
 				scanner := bufio.NewScanner(stdout)
 				for scanner.Scan() {
 					ch <- logMsg(scanner.Text())
@@ -1015,15 +1054,15 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 
 				appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
 				enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFileName, "/dev/disk/by-partlabel/disk-main-luks")
-				ch <- yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFileName, homeDir: homeDir, buildDir: bDir}
-			}(msgChan, userHomeDir, buildDir)
+				ch <- yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFileName, homeDir: homeDir}
+			}(msgChan, userHomeDir)
 			return installStartedMsg{ch: msgChan}
 		}
 		return successMsg{}
 	}
 }
 
-func (m model) finishInstallCmd(homeDir, buildDir string) tea.Cmd {
+func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 	return func() tea.Msg {
 		out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
 		trimmedOut := bytes.TrimSpace(out)
@@ -1053,7 +1092,6 @@ func (m model) finishInstallCmd(homeDir, buildDir string) tea.Cmd {
 		}
 		appendCrashLog(m.crashLogPath, "✅ U2F mapping generated and verified successfully.")
 		_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
-		_ = exec.Command("rm", "-rf", buildDir).Run()
 		if m.nixCoreDir != "" {
 			_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
 		}

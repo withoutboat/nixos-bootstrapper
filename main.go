@@ -670,24 +670,24 @@ func commitDeploymentConfiguration(repoDir, host string) error {
 		{"config", "user.email", "boot@strapper.org"},
 	} {
 		if output, err := gitDir(args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to configure deployment repository Git identity: %w\\nOutput: %s", err, string(output))
+			return fmt.Errorf("failed to configure deployment repository Git identity: %w\nOutput: %s", err, string(output))
 		}
 	}
 	if output, err := gitDir("add", "-A").CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to stage deployment configuration: %w\\nOutput: %s", err, string(output))
+		return fmt.Errorf("failed to stage deployment configuration: %w\nOutput: %s", err, string(output))
 	}
 	if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to commit deployment configuration: %w\\nOutput: %s", err, string(output))
+		return fmt.Errorf("failed to commit deployment configuration: %w\nOutput: %s", err, string(output))
 	}
 	commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("failed to resolve deployment repository commit: %w\\nOutput: %s", err, string(commit))
+		return fmt.Errorf("failed to resolve deployment repository commit: %w\nOutput: %s", err, string(commit))
 	}
 	trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("failed to inspect deployment Git tree: %w\\nOutput: %s", err, string(trackedFiles))
+		return fmt.Errorf("failed to inspect deployment Git tree: %w\nOutput: %s", err, string(trackedFiles))
 	}
-	tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\\n")
+	tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
 	required := []string{
 		"flake.nix",
 		filepath.ToSlash(filepath.Join("hosts", host, "default.nix")),
@@ -1339,7 +1339,7 @@ func nixStringLiteral(value string) string {
 		case '"':
 			escaped.WriteString("\\\"")
 		case '\n':
-			escaped.WriteString("\\n")
+			escaped.WriteString("\n")
 		case '\r':
 			escaped.WriteString("\\r")
 		case '\t':

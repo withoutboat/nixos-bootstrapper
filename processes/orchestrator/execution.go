@@ -9,6 +9,7 @@ import (
 
 type stepCompletion struct {
 	index int
+	state any
 	err   error
 	ended time.Time
 }
@@ -19,12 +20,12 @@ type execution struct {
 	scheduler   scheduler
 	parallelism int
 
-	result     Result
+	result      Result
 	completions chan stepCompletion
-	running    int
-	stopped    bool
+	running     int
+	stopped     bool
 	interrupted bool
-	primaryErr error
+	primaryErr  error
 }
 
 func newExecution(ctx context.Context, steps []Step, g *graph, options Options, started time.Time) *execution {
@@ -73,16 +74,33 @@ func (e *execution) run() Result {
 }
 
 func (e *execution) startStep(index int) {
-	step := &e.result.Steps[index]
-	step.Status = StatusRunning
-	step.StartedAt = time.Now()
+	stepResult := &e.result.Steps[index]
+	stepResult.Status = StatusRunning
+	stepResult.StartedAt = time.Now()
 	e.running++
 
-	execute := e.steps[index].Execute
+	step := e.steps[index]
+	dependencies := make(map[string]any, len(step.DependsOn))
+	for _, dependencyID := range step.DependsOn {
+		for dependencyIndex := range e.result.Steps {
+			if e.result.Steps[dependencyIndex].ID == dependencyID {
+				dependencies[dependencyID] = e.result.Steps[dependencyIndex].State
+				break
+			}
+		}
+	}
+
 	go func() {
-		err := execute(e.ctx)
+		var state any
+		var err error
+		if step.ExecuteWithState != nil {
+			state, err = step.ExecuteWithState(e.ctx, dependencyStates{allowed: dependencies})
+		} else {
+			err = step.Execute(e.ctx)
+		}
 		e.completions <- stepCompletion{
 			index: index,
+			state: state,
 			err:   err,
 			ended: time.Now(),
 		}
@@ -103,6 +121,7 @@ func (e *execution) handleCompletion(completion stepCompletion) {
 			e.stopForInterruption()
 		} else {
 			step.Status = StatusCompleted
+			step.State = completion.state
 		}
 		return
 	}

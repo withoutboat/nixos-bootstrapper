@@ -2,12 +2,14 @@ package orchestrator
 
 import "time"
 
-// StepResult contains the outcome of one step.
+// StepResult contains the outcome and optional published state of one step.
+// State is available only when the step completed successfully.
 type StepResult struct {
 	ID        string
 	Status    Status
 	StartedAt time.Time
 	EndedAt   time.Time
+	State     any
 	Err       error
 }
 

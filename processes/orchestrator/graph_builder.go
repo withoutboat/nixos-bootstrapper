@@ -18,8 +18,11 @@ func buildGraph(steps []Step) (*graph, error) {
 		if _, exists := indices[step.ID]; exists {
 			return nil, fmt.Errorf("orchestrator: duplicate step ID %q", step.ID)
 		}
-		if step.Execute == nil {
+		if step.Execute == nil && step.ExecuteWithState == nil {
 			return nil, fmt.Errorf("orchestrator: step %q has no Execute function", step.ID)
+		}
+		if step.Execute != nil && step.ExecuteWithState != nil {
+			return nil, fmt.Errorf("orchestrator: step %q must define only one execution function", step.ID)
 		}
 		indices[step.ID] = i
 	}

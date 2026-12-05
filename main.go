@@ -24,7 +24,7 @@ import (
 )
 
 var Version = "dev"
-var BuildDate = "version 35 (Fast selected-host preflight and encrypted-root enforcement)"
+var BuildDate = "version 36 (Mandatory verified startup self-update)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)

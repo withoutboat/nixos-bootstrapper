@@ -888,7 +888,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if out, err := exec.Command("cp", "-a", workspaceDir, persistedWorkspace).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to persist Nix workspace to %s: %v\nOutput: %s", persistedWorkspace, err, string(out))}
 			}
-			if out, err := exec.Command("chown", "-R", m.username+":"+m.username, persistedWorkspace).CombinedOutput(); err != nil {
+			if out, err := exec.Command("chown", "-R", "1000:100", persistedWorkspace).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to set ownership on %s: %v\nOutput: %s", persistedWorkspace, err, string(out))}
 			}
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Persisted Nix workspace: %s (nix-core deployment commit %s)", persistedWorkspace, strings.TrimSpace(string(commit))))

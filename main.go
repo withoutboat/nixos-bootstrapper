@@ -111,7 +111,6 @@ type yubiEnrollRequestMsg struct {
 	cmd      *exec.Cmd
 	passFile string
 	homeDir  string
-	buildDir string
 }
 type yubiEnrollFinishedMsg struct {
 	err      error
@@ -438,7 +437,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
 				_ = os.Remove(msg.passFile)
 				return yubiEnrollFinishedMsg{
-					err: err, homeDir: msg.homeDir, buildDir: msg.buildDir,
+					err: err, homeDir: msg.homeDir,
 				}
 			})
 		case yubiEnrollFinishedMsg:
@@ -448,7 +447,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
 			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
 			m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
-			return m, m.finishInstallCmd(msg.homeDir, msg.buildDir)
+			return m, m.finishInstallCmd(msg.homeDir)
 		case hostsLoadedMsg:
 			if len(msg.hosts) == 0 {
 				_ = os.RemoveAll(filepath.Dir(msg.repoDir))
@@ -982,7 +981,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", m.nixCoreDir, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
-			buildDir := ""
 			flakeRef := fmt.Sprintf("git+file://%s", m.nixCoreDir)
 			targetFlake := fmt.Sprintf("%s#%s", flakeRef, m.hosts[m.selectedHost])
 
@@ -1012,7 +1010,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
 			msgChan := make(chan tea.Msg)
-			go func(ch chan tea.Msg, homeDir string, bDir string) {
+			go func(ch chan tea.Msg, homeDir string) {
 				scanner := bufio.NewScanner(stdout)
 				for scanner.Scan() {
 					ch <- logMsg(scanner.Text())
@@ -1057,15 +1055,15 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 
 				appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
 				enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFileName, "/dev/disk/by-partlabel/disk-main-luks")
-				ch <- yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFileName, homeDir: homeDir, buildDir: bDir}
-			}(msgChan, userHomeDir, buildDir)
+				ch <- yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFileName, homeDir: homeDir}
+			}(msgChan, userHomeDir)
 			return installStartedMsg{ch: msgChan}
 		}
 		return successMsg{}
 	}
 }
 
-func (m model) finishInstallCmd(homeDir, buildDir string) tea.Cmd {
+func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 	return func() tea.Msg {
 		out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
 		trimmedOut := bytes.TrimSpace(out)

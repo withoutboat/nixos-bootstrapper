@@ -15,11 +15,11 @@ import (
 // Credentials and other sensitive values are deliberately excluded; they will
 // be supplied through interactive requests when that capability is available.
 type Config struct {
-	Host                  string
-	TargetDisk            string
-	ExistingEFIPartition  string
-	Username              string
-	WiFiSSID              string
+	Host                 string
+	TargetDisk           string
+	ExistingEFIPartition string
+	Username             string
+	WiFiSSID             string
 }
 
 // Operation performs one installation operation using the immutable choices
@@ -28,16 +28,18 @@ type Config struct {
 type Operation func(context.Context, Config) error
 
 // Operations contains the concrete operations required by the installation
-// scenario. Keeping these named makes the scenario explicit and avoids a
-// generic string-keyed registry.
+// scenario. Each field maps to one independently observable workflow step.
 type Operations struct {
-	Preflight                 Operation
-	PrepareStorage            Operation
+	Preflight                  Operation
+	ConnectNetwork             Operation
+	PrepareDeploymentSource    Operation
+	PrepareStorage             Operation
 	InspectSecurityToken      Operation
 	PrepareDeploymentKey      Operation
 	ProvisionSecurityToken    Operation
 	GenerateConfiguration     Operation
 	DeploySystem              Operation
+	EnrollDiskUnlockToken     Operation
 	Finalize                  Operation
 }
 

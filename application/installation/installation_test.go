@@ -10,14 +10,17 @@ import (
 
 func testOperations(operation Operation) Operations {
 	return Operations{
-		Preflight:              operation,
-		PrepareStorage:         operation,
-		InspectSecurityToken:   operation,
-		PrepareDeploymentKey:   operation,
-		ProvisionSecurityToken: operation,
-		GenerateConfiguration:  operation,
-		DeploySystem:           operation,
-		Finalize:               operation,
+		Preflight:               operation,
+		ConnectNetwork:          operation,
+		PrepareDeploymentSource: operation,
+		PrepareStorage:          operation,
+		InspectSecurityToken:    operation,
+		PrepareDeploymentKey:    operation,
+		ProvisionSecurityToken:  operation,
+		GenerateConfiguration:   operation,
+		DeploySystem:            operation,
+		EnrollDiskUnlockToken:   operation,
+		Finalize:                operation,
 	}
 }
 
@@ -46,7 +49,7 @@ func TestNewRequiresInstallationChoices(t *testing.T) {
 func TestNewRequiresEveryOperation(t *testing.T) {
 	config := Config{Host: "host", TargetDisk: "/dev/sda", Username: "user"}
 	operations := testOperations(func(context.Context, Config) error { return nil })
-	operations.DeploySystem = nil
+	operations.EnrollDiskUnlockToken = nil
 
 	if _, err := New(config, operations, orchestrator.Options{}); err == nil {
 		t.Fatal("expected missing operation error")
@@ -73,14 +76,17 @@ func TestRunExecutesInstallationWorkflowInDependencyOrder(t *testing.T) {
 	}
 
 	installation, err := New(config, Operations{
-		Preflight:              record(StepPreflight),
-		PrepareStorage:         record(StepPrepareStorage),
-		InspectSecurityToken:   record(StepInspectSecurityToken),
-		PrepareDeploymentKey:   record(StepPrepareDeploymentKey),
-		ProvisionSecurityToken: record(StepProvisionSecurityToken),
-		GenerateConfiguration:  record(StepGenerateConfiguration),
-		DeploySystem:           record(StepDeploySystem),
-		Finalize:               record(StepFinalize),
+		Preflight:               record(StepPreflight),
+		ConnectNetwork:          record(StepConnectNetwork),
+		PrepareDeploymentSource: record(StepPrepareDeploymentSource),
+		PrepareStorage:          record(StepPrepareStorage),
+		InspectSecurityToken:    record(StepInspectSecurityToken),
+		PrepareDeploymentKey:    record(StepPrepareDeploymentKey),
+		ProvisionSecurityToken:  record(StepProvisionSecurityToken),
+		GenerateConfiguration:   record(StepGenerateConfiguration),
+		DeploySystem:            record(StepDeploySystem),
+		EnrollDiskUnlockToken:   record(StepEnrollDiskUnlockToken),
+		Finalize:                record(StepFinalize),
 	}, orchestrator.Options{MaxParallelism: 4})
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -93,12 +99,15 @@ func TestRunExecutesInstallationWorkflowInDependencyOrder(t *testing.T) {
 
 	want := []string{
 		StepPreflight,
+		StepConnectNetwork,
+		StepPrepareDeploymentSource,
 		StepPrepareStorage,
 		StepInspectSecurityToken,
 		StepPrepareDeploymentKey,
 		StepProvisionSecurityToken,
 		StepGenerateConfiguration,
 		StepDeploySystem,
+		StepEnrollDiskUnlockToken,
 		StepFinalize,
 	}
 	if !reflect.DeepEqual(executed, want) {

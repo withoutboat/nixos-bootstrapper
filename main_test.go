@@ -186,7 +186,7 @@ func TestFIDO2EnrollmentArgsRequirePINAndUserPresence(t *testing.T) {
 }
 
 func TestRequireSystemdFIDO2Token(t *testing.T) {
-	metadata := []byte(`{"tokens":{"0":{"type":"systemd-fido2","keyslots":["0"]}}}`)
+	metadata := []byte(`{"tokens":{"0":{"type":"systemd-fido2","keyslots":["0"],"fido2-clientPin-required":true,"fido2-up-required":true}}}`)
 	if err := requireSystemdFIDO2Token(metadata); err != nil {
 		t.Fatalf("expected systemd FIDO2 token to be accepted: %v", err)
 	}
@@ -196,6 +196,8 @@ func TestRequireSystemdFIDO2TokenRejectsMissingToken(t *testing.T) {
 	for _, metadata := range [][]byte{
 		[]byte(`{"tokens":{}}`),
 		[]byte(`{"tokens":{"0":{"type":"systemd-tpm2"}}}`),
+		[]byte(`{"tokens":{"0":{"type":"systemd-fido2","fido2-clientPin-required":false,"fido2-up-required":true}}}`),
+		[]byte(`{"tokens":{"0":{"type":"systemd-fido2","fido2-clientPin-required":true,"fido2-up-required":false}}}`),
 		[]byte(`not-json`),
 	} {
 		if err := requireSystemdFIDO2Token(metadata); err == nil {

@@ -766,7 +766,7 @@ func verifyDeploymentFlakeInputs(repoDir string) ([]byte, error) {
 		if err := validateLockedRevision(path, node.Locked.Rev, remoteRevision); err != nil {
 			return []byte(output.String()), err
 		}
-		fmt.Fprintf(&output, "Verified first-party input %s at %s\\n", path, node.Locked.Rev)
+		fmt.Fprintf(&output, "Verified first-party input %s at %s\n", path, node.Locked.Rev)
 	}
 
 	return []byte(output.String()), nil

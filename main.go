@@ -257,7 +257,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				m.targetDisk = strings.Split(m.disks[m.selectedDisk], " ")[0]
-				m.efiPartitions = getEFIPartitions()
+				m.efiPartitions = getEFIPartitions(m.crashLogPath)
 				m.efiPartitions = append(m.efiPartitions, "Create New EFI Partition (1GB)")
 				m.selectedEFI = 0
 				m.state = stateSelectEFI
@@ -1241,64 +1241,38 @@ func getAvailableDisks() []string {
 }
 
 func efiPartitionListArgs() []string {
-	return []string{"-l", "-n", "-p", "-o", "NAME,SIZE,PKNAME,DISKSIZE"}
+	// PARTTYPE is the GPT partition type GUID. Restrict the list to EFI System
+	// Partitions instead of presenting every disk partition as an EFI choice.
+	return []string{"-l", "-n", "-p", "-o", "NAME,SIZE,PKNAME,PARTTYPE"}
 }
 
-func getEFIPartitions() []string {
-	var partitions []string
-	fmt.Println("[DEBUG] Starting getEFIPartitions()...")
+func getEFIPartitions(crashLogPath string) []string {
+	const efiSystemPartitionGUID = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+
 	cmd := exec.Command("lsblk", efiPartitionListArgs()...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		fmt.Printf("[DEBUG] ERROR running lsblk: %v\nOutput: %s\n", err, string(out))
-		fmt.Println("[DEBUG] Trying absolute path /run/current-system/sw/bin/lsblk...")
+		appendCrashLog(crashLogPath, fmt.Sprintf("[EFI] lsblk failed: %v; output: %s", err, strings.TrimSpace(string(out))))
+		// NixOS normally exposes lsblk through PATH, but retain the known
+		// system profile path as a fallback for restricted launch environments.
 		cmd = exec.Command("/run/current-system/sw/bin/lsblk", efiPartitionListArgs()...)
 		out, err = cmd.CombinedOutput()
 		if err != nil {
-			fmt.Printf("[DEBUG] ERROR running absolute lsblk: %v\nOutput: %s\n", err, string(out))
+			appendCrashLog(crashLogPath, fmt.Sprintf("[EFI] absolute lsblk fallback failed: %v; output: %s", err, strings.TrimSpace(string(out))))
+			return nil
 		}
 	}
-	if err == nil && len(out) > 0 {
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		fmt.Printf("[DEBUG] lsblk returned %d lines\n", len(lines))
-		for i, line := range lines {
-			parts := strings.Fields(line)
-			fmt.Printf("[DEBUG] Line %d: raw='%s' | parts_len=%d\n", i, line, len(parts))
-			if len(parts) == 0 {
-				continue
-			}
-			name := parts[0]
-			size := "unknown"
-			if len(parts) >= 2 {
-				size = parts[1]
-			}
-			parent := "none"
-			if len(parts) >= 3 {
-				parent = parts[2]
-			}
-			diskSize := "unknown"
-			if len(parts) >= 4 {
-				diskSize = parts[3]
-			}
-			partitions = append(partitions, fmt.Sprintf("%s (%s) | Disk: %s [%s]", name, size, parent, diskSize))
+
+	var partitions []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || !strings.EqualFold(fields[3], efiSystemPartitionGUID) {
+			continue
 		}
+		name, size, parent := fields[0], fields[1], fields[2]
+		partitions = append(partitions, fmt.Sprintf("%s (%s) | Disk: %s", name, size, parent))
 	}
-	if len(partitions) == 0 {
-		fmt.Println("[DEBUG] Strategy 1 empty. Testing blkid fallback...")
-		blkOut, blkErr := exec.Command("blkid").CombinedOutput()
-		if blkErr != nil {
-			fmt.Printf("[DEBUG] ERROR running blkid: %v\nOutput: %s\n", blkErr, string(blkOut))
-		} else {
-			fmt.Printf("[DEBUG] blkid raw output len: %d\n", len(blkOut))
-			lines := strings.Split(strings.TrimSpace(string(blkOut)), "\n")
-			for _, line := range lines {
-				if strings.TrimSpace(line) != "" {
-					partitions = append(partitions, line)
-				}
-			}
-		}
-	}
-	fmt.Printf("[DEBUG] getEFIPartitions() finished. Total collected: %d\n", len(partitions))
+	appendCrashLog(crashLogPath, fmt.Sprintf("[EFI] Detected %d EFI System Partition(s).", len(partitions)))
 	return partitions
 }
 

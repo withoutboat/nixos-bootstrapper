@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -638,140 +637,6 @@ func selfUpdateAndRestartCmd() tea.Cmd {
 	}
 }
 
-func deploymentFlakeUpdateCommands() [][]string {
-	// Always refresh our own repositories, but keep third-party inputs pinned
-	// so unrelated package versions and derivation hashes remain stable.
-	return [][]string{
-		{"flake", "update", "--refresh", "nix-home"},
-		{"flake", "update", "--refresh", "nix-home/nix-neovim", "nix-home/nix-hyprland"},
-	}
-}
-
-func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
-	var output strings.Builder
-
-	for _, args := range deploymentFlakeUpdateCommands() {
-		cmd := exec.Command("nix", args...)
-		cmd.Dir = repoDir
-		out, err := cmd.CombinedOutput()
-		output.WriteString("$ nix ")
-		output.WriteString(strings.Join(args[1:], " "))
-		output.WriteByte('\n')
-		output.Write(out)
-		if err != nil {
-			return []byte(output.String()), fmt.Errorf("nix %s: %w", strings.Join(args[1:], " "), err)
-		}
-	}
-
-	verification, err := verifyDeploymentFlakeInputs(repoDir)
-	output.Write(verification)
-	if err != nil {
-		return []byte(output.String()), fmt.Errorf("first-party flake input verification failed: %w", err)
-	}
-
-	return []byte(output.String()), nil
-}
-
-type flakeLockNode struct {
-	Inputs map[string]json.RawMessage `json:"inputs"`
-	Locked struct {
-		Owner string `json:"owner"`
-		Repo  string `json:"repo"`
-		Rev   string `json:"rev"`
-	} `json:"locked"`
-}
-
-type flakeLockFile struct {
-	Nodes map[string]flakeLockNode `json:"nodes"`
-}
-
-type deploymentFlakeInput struct {
-	path  []string
-	owner string
-	repo  string
-}
-
-var firstPartyDeploymentInputs = []deploymentFlakeInput{
-	{path: []string{"nix-home"}, owner: "withoutboat", repo: "nix-home"},
-	{path: []string{"nix-home", "nix-neovim"}, owner: "withoutboat", repo: "nix-neovim"},
-	{path: []string{"nix-home", "nix-hyprland"}, owner: "withoutboat", repo: "nix-hyprland"},
-}
-
-func resolveFlakeLockInput(lock flakeLockFile, inputPath []string) (flakeLockNode, error) {
-	nodeName := "root"
-	for _, inputName := range inputPath {
-		node, ok := lock.Nodes[nodeName]
-		if !ok {
-			return flakeLockNode{}, fmt.Errorf("flake.lock node %q is missing", nodeName)
-		}
-		rawRef, ok := node.Inputs[inputName]
-		if !ok {
-			return flakeLockNode{}, fmt.Errorf("flake.lock input %q is missing below node %q", inputName, nodeName)
-		}
-		if err := json.Unmarshal(rawRef, &nodeName); err != nil {
-			return flakeLockNode{}, fmt.Errorf("flake.lock input %q below node %q is not a direct node reference", inputName, nodeName)
-		}
-	}
-	node, ok := lock.Nodes[nodeName]
-	if !ok {
-		return flakeLockNode{}, fmt.Errorf("flake.lock node %q is missing", nodeName)
-	}
-	return node, nil
-}
-
-func validateLockedRevision(inputPath string, lockedRevision string, remoteRevision string) error {
-	if lockedRevision == "" {
-		return fmt.Errorf("%s has no locked Git revision", inputPath)
-	}
-	if remoteRevision == "" {
-		return fmt.Errorf("%s remote HEAD could not be resolved", inputPath)
-	}
-	if lockedRevision != remoteRevision {
-		return fmt.Errorf("%s is locked to %s, but the repository HEAD is %s", inputPath, lockedRevision, remoteRevision)
-	}
-	return nil
-}
-
-func verifyDeploymentFlakeInputs(repoDir string) ([]byte, error) {
-	lockContent, err := os.ReadFile(filepath.Join(repoDir, "flake.lock"))
-	if err != nil {
-		return nil, fmt.Errorf("read flake.lock: %w", err)
-	}
-	var lock flakeLockFile
-	if err := json.Unmarshal(lockContent, &lock); err != nil {
-		return nil, fmt.Errorf("parse flake.lock: %w", err)
-	}
-
-	var output strings.Builder
-	for _, input := range firstPartyDeploymentInputs {
-		path := strings.Join(input.path, "/")
-		node, err := resolveFlakeLockInput(lock, input.path)
-		if err != nil {
-			return []byte(output.String()), err
-		}
-		if node.Locked.Owner != input.owner || node.Locked.Repo != input.repo {
-			return []byte(output.String()), fmt.Errorf("%s resolves to unexpected source %s/%s", path, node.Locked.Owner, node.Locked.Repo)
-		}
-
-		repositoryURL := fmt.Sprintf("https://github.com/%s/%s.git", input.owner, input.repo)
-		remote, err := exec.Command("git", "ls-remote", repositoryURL, "HEAD").CombinedOutput()
-		if err != nil {
-			return []byte(output.String()), fmt.Errorf("resolve %s HEAD: %w (output: %s)", path, err, strings.TrimSpace(string(remote)))
-		}
-		fields := strings.Fields(string(remote))
-		if len(fields) == 0 {
-			return []byte(output.String()), fmt.Errorf("resolve %s HEAD: git ls-remote returned no revision", path)
-		}
-		remoteRevision := fields[0]
-		if err := validateLockedRevision(path, node.Locked.Rev, remoteRevision); err != nil {
-			return []byte(output.String()), err
-		}
-		fmt.Fprintf(&output, "Verified first-party input %s at %s\n", path, node.Locked.Rev)
-	}
-
-	return []byte(output.String()), nil
-}
-
 func containsString(values []string, target string) bool {
 	for _, value := range values {
 		if value == target {
@@ -797,39 +662,27 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					return errMsg{err: fmt.Errorf("wifi connection failed: %v\nOutput: %s", err, string(out))}
 				}
 			}
-			tempDir, err := os.MkdirTemp("/tmp", "nix-core-bootstrap-*")
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to create temporary nix-core directory: %v", err)}
+			workspaceDir := "/root/nix"
+			if err := os.RemoveAll(workspaceDir); err != nil {
+				return errMsg{err: fmt.Errorf("failed to reset workspace %s: %w", workspaceDir, err)}
 			}
-			repoDir := filepath.Join(tempDir, "nix-core")
-			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
+			if err := os.MkdirAll(workspaceDir, 0755); err != nil {
+				return errMsg{err: fmt.Errorf("failed to create workspace %s: %w", workspaceDir, err)}
 			}
-			cloneCommit, err := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").CombinedOutput()
-			if err != nil {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to resolve cloned nix-core revision: %v\nOutput: %s", err, string(cloneCommit))}
+			repositories := []string{"nix-core", "nix-home", "nix-neovim", "nix-hyprland"}
+			for _, repository := range repositories {
+				repoPath := filepath.Join(workspaceDir, repository)
+				repoURL := fmt.Sprintf("https://github.com/withoutboat/%s.git", repository)
+				if out, err := exec.Command("git", "clone", repoURL, repoPath).CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to clone %s into %s: %w\nOutput: %s", repository, repoPath, err, string(out))}
+				}
+				revision, err := exec.Command("git", "-C", repoPath, "rev-parse", "HEAD").CombinedOutput()
+				if err != nil {
+					return errMsg{err: fmt.Errorf("failed to resolve %s clone revision: %w\nOutput: %s", repository, err, string(revision))}
+				}
+				appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Cloned %s at %s", repository, strings.TrimSpace(string(revision))))
 			}
-			remoteHead, err := exec.Command("git", "-C", repoDir, "ls-remote", "origin", "HEAD").CombinedOutput()
-			if err != nil {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to resolve nix-core origin HEAD: %v\nOutput: %s", err, string(remoteHead))}
-			}
-			remoteFields := strings.Fields(string(remoteHead))
-			if len(remoteFields) == 0 || remoteFields[0] != strings.TrimSpace(string(cloneCommit)) {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("cloned nix-core revision %s does not match origin HEAD %q; refusing to continue with a stale repository", strings.TrimSpace(string(cloneCommit)), strings.TrimSpace(string(remoteHead)))}
-			}
-			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Initial cloned nix-core HEAD (before generated host configuration): %s", strings.TrimSpace(string(cloneCommit))))
-
-			appendCrashLog(m.crashLogPath, "🔄 Resolving deployment flake inputs before any destructive disk operation...")
-			if out, err := refreshDeploymentFlakeInputs(repoDir); err != nil {
-				_ = os.RemoveAll(tempDir)
-				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs before disk partitioning: %v\nOutput: %s", err, string(out))}
-			}
-			appendCrashLog(m.crashLogPath, "✅ First-party nix-home, nix-neovim and nix-hyprland lock revisions verified against GitHub HEAD; third-party lock entries preserved.")
-
+			repoDir := filepath.Join(workspaceDir, "nix-core")
 
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {
@@ -945,8 +798,10 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			return stepCompleteMsg(stepIdx)
 		case 6:
-			targetSysConfigDir := "/mnt/etc/nixos"
-			_ = exec.Command("mkdir", "-p", targetSysConfigDir).Run()
+			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
+			if err != nil {
+				return errMsg{err: err}
+			}
 			out, err := exec.Command("nixos-generate-config", "--root", "/mnt", "--show-hardware-config").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("hardware topology inspection failed: %v\nOutput: %s", err, string(out))}
@@ -956,9 +811,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			gpuProfile := detectGPU()
 			nvidiaOpen := isNvidiaOpenCapable()
 			intelID, nvidiaID := getBusIDs()
-			hardwareFile := filepath.Join(targetSysConfigDir, "hardware-configuration.nix")
+			hardwareFile := hostPaths.Hardware
 			if err := os.WriteFile(hardwareFile, []byte(configStr), 0644); err != nil {
-				return errMsg{err: fmt.Errorf("failed writing hardware-configuration.nix: %v", err)}
+				return errMsg{err: fmt.Errorf("failed writing host hardware config %s: %w", hardwareFile, err)}
 			}
 			runtimeConfig := renderRuntimeConfiguration(runtimeSpec{
 				username:   m.username,
@@ -968,32 +823,78 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				wifiSSID:   m.wifiSSID,
 				wifiPass:   m.wifiPass,
 			}, intelID, nvidiaID)
-			if err := os.WriteFile(filepath.Join(targetSysConfigDir, "configuration.nix"), []byte(runtimeConfig), 0644); err != nil {
-				return errMsg{err: fmt.Errorf("failed writing configuration.nix: %v", err)}
+			if err := os.WriteFile(hostPaths.Configuration, []byte(runtimeConfig), 0644); err != nil {
+				return errMsg{err: fmt.Errorf("failed writing host configuration %s: %w", hostPaths.Configuration, err)}
 			}
 			return stepCompleteMsg(stepIdx)
 		case 7:
 			userHomeDir := fmt.Sprintf("/mnt/home/%s", m.username)
-			nixCoreDir := filepath.Join(userHomeDir, "nix-core")
-			nixHomeDir := filepath.Join(userHomeDir, "nix-home")
-			_ = exec.Command("mkdir", "-p", userHomeDir).Run()
+			workspaceDir := filepath.Dir(m.nixCoreDir)
+			persistedWorkspace := filepath.Join(userHomeDir, "nix")
 			if m.nixCoreDir == "" {
 				return errMsg{err: fmt.Errorf("nix-core repository is unavailable; host discovery must complete before deployment")}
-			}
-			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-home.git", nixHomeDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to clone nix-home: %v\nOutput: %s", err, string(out))}
 			}
 			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
-			if out, err := exec.Command("cp", "/mnt/etc/nixos/hardware-configuration.nix", hostPaths.Hardware).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to copy hardware config: %v\nOutput: %s", err, string(out))}
-			}
-			if out, err := exec.Command("cp", filepath.Join("/mnt/etc/nixos", "configuration.nix"), hostPaths.Configuration).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
+			for _, requiredPath := range []string{hostPaths.Default, hostPaths.Hardware, hostPaths.Configuration} {
+				if _, err := os.Stat(requiredPath); err != nil {
+					return errMsg{err: fmt.Errorf("required host file missing from deployment repository: %s (%v)", requiredPath, err)}
+				}
 			}
 
+			gitDir := func(args ...string) *exec.Cmd {
+				return exec.Command("git", append([]string{"-C", m.nixCoreDir}, args...)...)
+			}
+			for _, args := range [][]string{
+				{"config", "user.name", "bootstrapper"},
+				{"config", "user.email", "boot@strapper.org"},
+			} {
+				if out, err := gitDir(args...).CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\nOutput: %s", err, string(out))}
+				}
+			}
+			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\nOutput: %s", err, string(out))}
+			}
+			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\nOutput: %s", err, string(out))}
+			}
+
+			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\nOutput: %s", err, string(commit))}
+			}
+			trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\nOutput: %s", err, string(trackedFiles))}
+			}
+			tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
+			requiredTrackedPaths := []string{
+				"flake.nix",
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "default.nix")),
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "hardware.nix")),
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "configuration.nix")),
+			}
+			for _, requiredPath := range requiredTrackedPaths {
+				if !containsString(tracked, requiredPath) {
+					return errMsg{err: fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), requiredPath)}
+				}
+			}
+
+			if err := os.MkdirAll(userHomeDir, 0755); err != nil {
+				return errMsg{err: fmt.Errorf("failed to create target user home: %w", err)}
+			}
+			if out, err := exec.Command("cp", "-a", workspaceDir, persistedWorkspace).CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to persist Nix workspace to %s: %v\nOutput: %s", persistedWorkspace, err, string(out))}
+			}
+			if out, err := exec.Command("chown", "-R", m.username+":"+m.username, persistedWorkspace).CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to set ownership on %s: %v\nOutput: %s", persistedWorkspace, err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Persisted Nix workspace: %s (nix-core deployment commit %s)", persistedWorkspace, strings.TrimSpace(string(commit))))
+			_ = exec.Command("sync").Run()
+			targetFlake := fmt.Sprintf("%s#%s", m.nixCoreDir, m.hosts[m.selectedHost])
 			hostBuildPaths, err := buildHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
@@ -1053,7 +954,15 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			targetFlake := fmt.Sprintf("%s#%s", m.nixCoreDir, m.hosts[m.selectedHost])
 
 
-			cmd := exec.Command("nixos-install", "--root", "/mnt", "--flake", targetFlake, "--no-root-passwd", "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
+			cmd := exec.Command("nixos-install",
+				"--root", "/mnt",
+				"--flake", targetFlake,
+				"--override-input", "nix-home", "path:/root/nix/nix-home",
+				"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
+				"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
+				"--no-root-passwd",
+				"--option", "eval-cache", "false",
+				"--option", "tarball-ttl", "0")
 			cmd.Dir = m.nixCoreDir
 			cmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			stdout, err := cmd.StdoutPipe()

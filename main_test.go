@@ -105,6 +105,26 @@ func TestValidateHostNameRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestNixPreflightChecksOnlyEvaluateSelectedHost(t *testing.T) {
+	checks := nixPreflightChecks("pc-th")
+	if len(checks) != 1 {
+		t.Fatalf("expected one fast preflight check, got %d", len(checks))
+	}
+	if checks[0].name != "selected system derivation evaluation" {
+		t.Fatalf("unexpected preflight check name: %q", checks[0].name)
+	}
+	args := strings.Join(checks[0].args, " ")
+	if !strings.Contains(args, ".#nixosConfigurations.pc-th.config.system.build.toplevel.drvPath") {
+		t.Fatalf("preflight must evaluate the selected host drvPath, got %q", args)
+	}
+	if strings.Contains(args, "build") || strings.Contains(args, "flake check") {
+		t.Fatalf("preflight must not build the system closure or walk all flake outputs, got %q", args)
+	}
+	if !strings.Contains(args, "--no-write-lock-file") {
+		t.Fatalf("preflight must not modify flake.lock, got %q", args)
+	}
+}
+
 func TestVerifyU2FMappingWritten(t *testing.T) {
 	content := []byte("example-u2f-mapping-line\n")
 	trimmed := bytes.TrimSpace(content)

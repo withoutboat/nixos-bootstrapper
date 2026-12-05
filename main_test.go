@@ -117,8 +117,13 @@ func TestNixPreflightChecksOnlyEvaluateSelectedHost(t *testing.T) {
 	if !strings.Contains(args, ".#nixosConfigurations.pc-th.config.system.build.toplevel.drvPath") {
 		t.Fatalf("preflight must evaluate the selected host drvPath, got %q", args)
 	}
-	if strings.Contains(args, "build") || strings.Contains(args, "flake check") {
-		t.Fatalf("preflight must not build the system closure or walk all flake outputs, got %q", args)
+	for _, arg := range checks[0].args {
+		if arg == "build" || arg == "flake" {
+			t.Fatalf("preflight must not build the system closure or walk all flake outputs, got %q", args)
+		}
+	}
+	if strings.Contains(args, "flake check") {
+		t.Fatalf("preflight must not walk all flake outputs, got %q", args)
 	}
 	if !strings.Contains(args, "--no-write-lock-file") {
 		t.Fatalf("preflight must not modify flake.lock, got %q", args)

@@ -652,6 +652,56 @@ type nixCheckCommand struct {
 	args []string
 }
 
+func commitDeploymentConfiguration(repoDir, host string) error {
+	hostPaths, err := ensureHostPaths(repoDir, host)
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{hostPaths.Default, hostPaths.Hardware, hostPaths.Configuration} {
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("required host file missing before preflight commit: %s (%w)", path, err)
+		}
+	}
+	gitDir := func(args ...string) *exec.Cmd {
+		return exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+	}
+	for _, args := range [][]string{
+		{"config", "user.name", "bootstrapper"},
+		{"config", "user.email", "boot@strapper.org"},
+	} {
+		if output, err := gitDir(args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to configure deployment repository Git identity: %w\\nOutput: %s", err, string(output))
+		}
+	}
+	if output, err := gitDir("add", "-A").CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to stage deployment configuration: %w\\nOutput: %s", err, string(output))
+	}
+	if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to commit deployment configuration: %w\\nOutput: %s", err, string(output))
+	}
+	commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to resolve deployment repository commit: %w\\nOutput: %s", err, string(commit))
+	}
+	trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to inspect deployment Git tree: %w\\nOutput: %s", err, string(trackedFiles))
+	}
+	tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\\n")
+	required := []string{
+		"flake.nix",
+		filepath.ToSlash(filepath.Join("hosts", host, "default.nix")),
+		filepath.ToSlash(filepath.Join("hosts", host, "hardware.nix")),
+		filepath.ToSlash(filepath.Join("hosts", host, "configuration.nix")),
+	}
+	for _, path := range required {
+		if !containsString(tracked, path) {
+			return fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), path)
+		}
+	}
+	return nil
+}
+
 // runNixPreflight validates the selected host and builds its system closure without
 // touching the target disk. The same function is used by installation and --check.
 func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
@@ -677,15 +727,15 @@ func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
 	checks := []nixCheckCommand{
 		{
 			name: "flake evaluation",
-			args: []string{"flake", "check", "--no-build", "--show-trace"},
+			args: []string{"flake", "check", "--no-build", "--no-write-lock-file", "--show-trace"},
 		},
 		{
 			name: "system derivation evaluation",
-			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--show-trace"},
+			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
 		},
 		{
 			name: "system closure build",
-			args: []string{"build", systemAttr, "--no-link", "--print-build-logs", "--show-trace"},
+			args: []string{"build", systemAttr, "--no-link", "--no-write-lock-file", "--print-build-logs", "--show-trace"},
 		},
 	}
 
@@ -855,6 +905,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			return stepCompleteMsg(stepIdx)
 		case 4:
+			if err := commitDeploymentConfiguration(m.nixCoreDir, m.hosts[m.selectedHost]); err != nil {
+				return errMsg{err: err}
+			}
 			if err := runNixPreflight(m.nixCoreDir, m.hosts[m.selectedHost], "/tmp/age.key", m.crashLogPath); err != nil {
 				return errMsg{err: err}
 			}
@@ -915,21 +968,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			gitDir := func(args ...string) *exec.Cmd {
 				return exec.Command("git", append([]string{"-C", m.nixCoreDir}, args...)...)
 			}
-			for _, args := range [][]string{
-				{"config", "user.name", "bootstrapper"},
-				{"config", "user.email", "boot@strapper.org"},
-			} {
-				if out, err := gitDir(args...).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\nOutput: %s", err, string(out))}
-				}
-			}
-			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\nOutput: %s", err, string(out))}
-			}
-			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\nOutput: %s", err, string(out))}
-			}
-
 			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\nOutput: %s", err, string(commit))}

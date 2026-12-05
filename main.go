@@ -686,7 +686,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 
 			hosts, err := discoverHosts(repoDir)
 			if err != nil {
-				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
 			}
 			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
@@ -895,64 +894,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Persisted Nix workspace: %s (nix-core deployment commit %s)", persistedWorkspace, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
 			targetFlake := fmt.Sprintf("%s#%s", m.nixCoreDir, m.hosts[m.selectedHost])
-			hostBuildPaths, err := buildHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
-			if err != nil {
-				return errMsg{err: err}
-			}
-			for _, requiredPath := range []string{hostBuildPaths.Default, hostBuildPaths.Hardware, hostBuildPaths.Configuration} {
-				if _, err := os.Stat(requiredPath); err != nil {
-					return errMsg{err: fmt.Errorf("required host file missing from deployment repository: %s (%v)", requiredPath, err)}
-				}
-			}
-
-			// Keep the original clone's Git metadata and history. Reinitializing a
-			// synthetic repository here can silently change the flake source Nix sees.
-			gitDir := func(args ...string) *exec.Cmd {
-				return exec.Command("git", append([]string{"-C", m.nixCoreDir}, args...)...)
-			}
-			for _, args := range [][]string{
-				{"config", "user.name", "bootstrapper"},
-				{"config", "user.email", "boot@strapper.org"},
-			} {
-				if out, err := gitDir(args...).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\nOutput: %s", err, string(out))}
-				}
-			}
-			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\nOutput: %s", err, string(out))}
-			}
-			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\nOutput: %s", err, string(out))}
-			}
-
-			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\nOutput: %s", err, string(commit))}
-			}
-			trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\nOutput: %s", err, string(trackedFiles))}
-			}
-			tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
-			requiredTrackedPaths := []string{
-				"flake.nix",
-				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "default.nix")),
-				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "hardware.nix")),
-				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "configuration.nix")),
-			}
-			for _, requiredPath := range requiredTrackedPaths {
-				if !containsString(tracked, requiredPath) {
-					return errMsg{err: fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), requiredPath)}
-				}
-			}
-
-			if out, err := exec.Command("cp", "-a", m.nixCoreDir, nixCoreDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to persist deployment nix-core repository: %v\nOutput: %s", err, string(out))}
-			}
-			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", m.nixCoreDir, strings.TrimSpace(string(commit))))
-			_ = exec.Command("sync").Run()
-			targetFlake := fmt.Sprintf("%s#%s", m.nixCoreDir, m.hosts[m.selectedHost])
-
 
 			cmd := exec.Command("nixos-install",
 				"--root", "/mnt",

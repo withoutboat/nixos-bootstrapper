@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 34 (Pre-install Nix validation and build)"
+var BuildDate = "version 35 (Fast selected-host preflight and encrypted-root enforcement)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)

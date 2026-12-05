@@ -140,7 +140,7 @@ func initialModel(restored hotReloadState) model {
 			{name: "Validate YubiKey and extract serial", log: "Pending..."},
 			{name: "Generate transient age key", log: "Pending..."},
 			{name: "Generate runtime hardware configuration", log: "Pending..."},
-			{name: "Evaluate selected host configuration", log: "Pending..."},
+			{name: "Commit deployment configuration", log: "Pending..."},
 			{name: "Provision YubiKey challenge-response", log: "Pending..."},
 			{name: "Partition and mount target disk", log: "Pending..."},
 			{name: "Install NixOS and persist workspace", log: "Pending..."},
@@ -626,11 +626,6 @@ func containsString(values []string, target string) bool {
 }
 
 
-type nixCheckCommand struct {
-	name string
-	args []string
-}
-
 func commitDeploymentConfiguration(repoDir, host string) error {
 	hostPaths, err := ensureHostPaths(repoDir, host)
 	if err != nil {
@@ -682,70 +677,6 @@ func commitDeploymentConfiguration(repoDir, host string) error {
 	for _, path := range required {
 		if !containsString(tracked, path) {
 			return fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), path)
-		}
-	}
-	return nil
-}
-
-// runNixPreflight validates the selected host and builds its system closure without
-// touching the target disk. The same function is used by installation and --check.
-func nixPreflightChecks(host string) []nixCheckCommand {
-	systemAttr := fmt.Sprintf(".#nixosConfigurations.%s.config.system.build.toplevel", host)
-	return []nixCheckCommand{
-		{
-			name: "selected system derivation evaluation",
-			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
-		},
-	}
-}
-
-// runNixPreflight performs a fast evaluation-only check for the selected host.
-// The actual system closure is built once by nixos-install.
-func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
-	if err := validateHostName(host); err != nil {
-		return err
-	}
-	for _, name := range []string{"default.nix", "hardware.nix", "configuration.nix"} {
-		path := filepath.Join(repoDir, "hosts", host, name)
-		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("preflight requires %s: %w", path, err)
-		}
-	}
-	if _, err := os.Stat(ageKeyPath); err != nil {
-		return fmt.Errorf("preflight age key is unavailable at %s: %w", ageKeyPath, err)
-	}
-
-	overrides := []string{
-		"--override-input", "nix-home", "path:/root/nix/nix-home",
-		"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
-		"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
-	}
-	// Do not build the system closure here: nixos-install performs that build
-	// immediately afterwards. Keeping both operations duplicated made preflight
-	// take as long as installation while providing no additional validation.
-	checks := nixPreflightChecks(host)
-
-	for _, check := range checks {
-		checkStarted := time.Now()
-		args := append(append([]string{}, check.args...), overrides...)
-		cmd := exec.Command("nix", args...)
-		cmd.Dir = repoDir
-		cmd.Env = append(os.Environ(),
-			"SOPS_AGE_KEY_FILE="+ageKeyPath,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=safe.directory",
-			"GIT_CONFIG_VALUE_0=*",
-		)
-		output, err := cmd.CombinedOutput()
-		elapsed := time.Since(checkStarted).Round(time.Millisecond)
-		if logPath != "" {
-			appendCrashLog(logPath, fmt.Sprintf("🧪 Nix preflight: %s completed in %s", check.name, elapsed))
-			if len(output) > 0 {
-				appendCrashLog(logPath, string(output))
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("Nix preflight failed during %s after %s: %w\n%s", check.name, elapsed, err, strings.TrimSpace(string(output)))
 		}
 	}
 	return nil
@@ -933,10 +864,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			return stepCompleteMsg(stepIdx)
 		case 4:
+			// Commit the generated host configuration without running a separate
+			// Nix evaluation. nixos-install evaluates and builds the system once.
 			if err := commitDeploymentConfiguration(m.nixCoreDir, m.hosts[m.selectedHost]); err != nil {
-				return errMsg{err: err}
-			}
-			if err := runNixPreflight(m.nixCoreDir, m.hosts[m.selectedHost], "/tmp/age.key", m.crashLogPath); err != nil {
 				return errMsg{err: err}
 			}
 			return stepCompleteMsg(stepIdx)
@@ -1493,18 +1423,6 @@ func nixStringLiteral(value string) string {
 }
 
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == "--check" {
-		if err := commitDeploymentConfiguration("/root/nix/nix-core", os.Args[2]); err != nil {
-			fmt.Fprintf(os.Stderr, "Failed to prepare host configuration for Nix preflight: %v\n", err)
-			os.Exit(1)
-		}
-		if err := runNixPreflight("/root/nix/nix-core", os.Args[2], "/tmp/age.key", ""); err != nil {
-			fmt.Fprintf(os.Stderr, "Nix preflight failed: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Println("Nix preflight passed: flake evaluation, system evaluation and build succeeded.")
-		return
-	}
 	if len(os.Args) == 4 && os.Args[1] == "--upload-crash-log" {
 		if err := uploadCrashLog(os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintf(os.Stderr, "Crash-log upload failed: %v\n", err)

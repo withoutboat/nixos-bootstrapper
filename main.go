@@ -912,36 +912,60 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
 
-			buildDir, err := os.MkdirTemp("/tmp", "nix-build-flake-*")
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to create secure temp build dir: %v", err)}
-			}
-			if out, err := exec.Command("cp", "-r", nixCoreDir+"/.", buildDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to copy nix-core to build dir: %v\nOutput: %s", err, string(out))}
-			}
-			hostBuildPaths, err := buildHostPaths(buildDir, m.hosts[m.selectedHost])
+			hostBuildPaths, err := buildHostPaths(nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
-			_ = exec.Command("rm", "-rf", filepath.Join(buildDir, ".git")).Run()
-			_ = exec.Command("find", buildDir, "-name", ".gitignore", "-type", "f", "-delete").Run()
-			exec.Command("git", "-C", buildDir, "add", "-A").Run()
-			exec.Command("git", "-C", buildDir, "init").Run()
-			exec.Command("git", "-C", buildDir, "config", "user.name", "bootstrapper").Run()
-			exec.Command("git", "-C", buildDir, "config", "user.email", "boot@strapper.org").Run()
-			if out, err := exec.Command("git", "-C", buildDir, "add", "-A").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to git add: %v\nOutput: %s", err, string(out))}
-			}
 			for _, requiredPath := range []string{hostBuildPaths.Default, hostBuildPaths.Hardware, hostBuildPaths.Configuration} {
 				if _, err := os.Stat(requiredPath); err != nil {
-					return errMsg{err: fmt.Errorf("required host file missing from buildDir: %s (%v)", requiredPath, err)}
+					return errMsg{err: fmt.Errorf("required host file missing from deployment repository: %s (%v)", requiredPath, err)}
 				}
 			}
-			if out, err := exec.Command("git", "-C", buildDir, "commit", "-m", "stable-deterministic-deploy").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to git commit: %v\nOutput: %s", err, string(out))}
+
+			// Keep the original clone's Git metadata and history. Reinitializing a
+			// synthetic repository here can silently change the flake source Nix sees.
+			gitDir := func(args ...string) *exec.Cmd {
+				return exec.Command("git", append([]string{"-C", nixCoreDir}, args...)...)
 			}
+			for _, args := range [][]string{
+				{"config", "user.name", "bootstrapper"},
+				{"config", "user.email", "boot@strapper.org"},
+			} {
+				if out, err := gitDir(args...).CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\\nOutput: %s", err, string(out))}
+				}
+			}
+			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\\nOutput: %s", err, string(out))}
+			}
+			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\\nOutput: %s", err, string(out))}
+			}
+
+			trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\\nOutput: %s", err, string(trackedFiles))}
+			}
+			tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\\n")
+			requiredTrackedPaths := []string{
+				"flake.nix",
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "default.nix")),
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "hardware.nix")),
+				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "configuration.nix")),
+			}
+			for _, requiredPath := range requiredTrackedPaths {
+				if !containsString(tracked, requiredPath) {
+					return errMsg{err: fmt.Errorf("deployment Git commit %s does not contain required path %s", "unknown", requiredPath)}
+				}
+			}
+			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\\nOutput: %s", err, string(commit))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", nixCoreDir, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
-			flakeRef := fmt.Sprintf("git+file://%s", buildDir)
+			buildDir := ""
+			flakeRef := fmt.Sprintf("git+file://%s", nixCoreDir)
 			targetFlake := fmt.Sprintf("%s#%s", flakeRef, m.hosts[m.selectedHost])
 
 			appendCrashLog(m.crashLogPath, "🔎 Evaluating selected NixOS host configuration before nixos-install...")

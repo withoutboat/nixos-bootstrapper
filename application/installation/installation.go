@@ -23,8 +23,8 @@ type Config struct {
 }
 
 // Operation performs one installation operation using the immutable choices
-// supplied by the user. Implementations belong in processes and are injected
-// here by the composition root.
+// supplied by the user. The composition root adapts concrete process APIs to
+// this application-level function signature; processes must not import this package.
 type Operation func(context.Context, Config) error
 
 // Operations contains the concrete operations required by the installation

@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 32 (Full-history flake deployment)"
+var BuildDate = "version 33 (Refresh compatible Hyprland portal)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -643,6 +643,10 @@ func deploymentFlakeUpdateCommands() [][]string {
 	return [][]string{
 		{"flake", "update", "--refresh", "nix-home"},
 		{"flake", "update", "--refresh", "nix-home/nix-neovim", "nix-home/nix-hyprland"},
+		// Home Manager overrides portalPackage with the configured Hyprland
+		// package. Keep xdg-desktop-portal-hyprland on a revision whose Nix
+		// function accepts the "hyprland" argument used by that override.
+		{"flake", "update", "--refresh", "nix-home/nix-hyprland/hyprland/xdph"},
 	}
 }
 

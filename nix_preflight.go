@@ -13,6 +13,63 @@ type nixCheckCommand struct {
 	args []string
 }
 
+func commitDeploymentConfiguration(repoDir, host string) error {
+	hostPaths, err := ensureHostPaths(repoDir, host)
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{hostPaths.Default, hostPaths.Hardware, hostPaths.Configuration} {
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("required host file missing before preflight commit: %s (%w)", path, err)
+		}
+	}
+	gitDir := func(args ...string) *exec.Cmd {
+		return exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+	}
+	for _, args := range [][]string{
+		{"config", "user.name", "bootstrapper"},
+		{"config", "user.email", "boot@strapper.org"},
+	} {
+		if output, err := gitDir(args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to configure deployment repository Git identity: %w\nOutput: %s", err, string(output))
+		}
+	}
+	if output, err := gitDir("add", "-A").CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to stage deployment configuration: %w\nOutput: %s", err, string(output))
+	}
+	status, err := gitDir("status", "--porcelain").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to inspect deployment repository status: %w\nOutput: %s", err, string(status))
+	}
+	if strings.TrimSpace(string(status)) != "" {
+		if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to commit deployment configuration: %w\nOutput: %s", err, string(output))
+		}
+	}
+	commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to resolve deployment repository commit: %w\nOutput: %s", err, string(commit))
+	}
+	trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to inspect deployment Git tree: %w\nOutput: %s", err, string(trackedFiles))
+	}
+	tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
+	required := []string{
+		"flake.nix",
+		filepath.ToSlash(filepath.Join("hosts", host, "default.nix")),
+		filepath.ToSlash(filepath.Join("hosts", host, "hardware.nix")),
+		filepath.ToSlash(filepath.Join("hosts", host, "configuration.nix")),
+	}
+	for _, path := range required {
+		if !containsString(tracked, path) {
+			return fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), path)
+		}
+	}
+	return nil
+}
+
+
 // buildNixPreflightCommands deliberately avoids "nix flake check --no-build":
 // NixOS configurations can use import-from-derivation (IFD), which requires
 // building generated inputs during evaluation. flake check also evaluates every

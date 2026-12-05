@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 34 (Pre-install Nix validation and build)"
+var BuildDate = "version 35 (Reliable pre-install Nix checks)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -646,128 +646,6 @@ func containsString(values []string, target string) bool {
 	return false
 }
 
-
-type nixCheckCommand struct {
-	name string
-	args []string
-}
-
-func commitDeploymentConfiguration(repoDir, host string) error {
-	hostPaths, err := ensureHostPaths(repoDir, host)
-	if err != nil {
-		return err
-	}
-	for _, path := range []string{hostPaths.Default, hostPaths.Hardware, hostPaths.Configuration} {
-		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("required host file missing before preflight commit: %s (%w)", path, err)
-		}
-	}
-	gitDir := func(args ...string) *exec.Cmd {
-		return exec.Command("git", append([]string{"-C", repoDir}, args...)...)
-	}
-	for _, args := range [][]string{
-		{"config", "user.name", "bootstrapper"},
-		{"config", "user.email", "boot@strapper.org"},
-	} {
-		if output, err := gitDir(args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to configure deployment repository Git identity: %w\nOutput: %s", err, string(output))
-		}
-	}
-	if output, err := gitDir("add", "-A").CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to stage deployment configuration: %w\nOutput: %s", err, string(output))
-	}
-	status, err := gitDir("status", "--porcelain").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to inspect deployment repository status: %w\nOutput: %s", err, string(status))
-	}
-	if strings.TrimSpace(string(status)) != "" {
-		if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to commit deployment configuration: %w\nOutput: %s", err, string(output))
-		}
-	}
-	commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to resolve deployment repository commit: %w\nOutput: %s", err, string(commit))
-	}
-	trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to inspect deployment Git tree: %w\nOutput: %s", err, string(trackedFiles))
-	}
-	tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
-	required := []string{
-		"flake.nix",
-		filepath.ToSlash(filepath.Join("hosts", host, "default.nix")),
-		filepath.ToSlash(filepath.Join("hosts", host, "hardware.nix")),
-		filepath.ToSlash(filepath.Join("hosts", host, "configuration.nix")),
-	}
-	for _, path := range required {
-		if !containsString(tracked, path) {
-			return fmt.Errorf("deployment Git commit %s does not contain required path %s", strings.TrimSpace(string(commit)), path)
-		}
-	}
-	return nil
-}
-
-// runNixPreflight validates the selected host and builds its system closure without
-// touching the target disk. The same function is used by installation and --check.
-func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
-	if err := validateHostName(host); err != nil {
-		return err
-	}
-	for _, name := range []string{"default.nix", "hardware.nix", "configuration.nix"} {
-		path := filepath.Join(repoDir, "hosts", host, name)
-		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("preflight requires %s: %w", path, err)
-		}
-	}
-	if _, err := os.Stat(ageKeyPath); err != nil {
-		return fmt.Errorf("preflight age key is unavailable at %s: %w", ageKeyPath, err)
-	}
-
-	systemAttr := fmt.Sprintf(".#nixosConfigurations.%s.config.system.build.toplevel", host)
-	overrides := []string{
-		"--override-input", "nix-home", "path:/root/nix/nix-home",
-		"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
-		"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
-	}
-	checks := []nixCheckCommand{
-		{
-			name: "flake evaluation",
-			args: []string{"flake", "check", "--no-build", "--no-write-lock-file", "--show-trace"},
-		},
-		{
-			name: "system derivation evaluation",
-			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
-		},
-		{
-			name: "system closure build",
-			args: []string{"build", systemAttr, "--no-link", "--no-write-lock-file", "--print-build-logs", "--show-trace"},
-		},
-	}
-
-	for _, check := range checks {
-		args := append(append([]string{}, check.args...), overrides...)
-		cmd := exec.Command("nix", args...)
-		cmd.Dir = repoDir
-		cmd.Env = append(os.Environ(),
-			"SOPS_AGE_KEY_FILE="+ageKeyPath,
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=safe.directory",
-			"GIT_CONFIG_VALUE_0=*",
-		)
-		output, err := cmd.CombinedOutput()
-		if logPath != "" {
-			appendCrashLog(logPath, fmt.Sprintf("🧪 Nix preflight: %s", check.name))
-			if len(output) > 0 {
-				appendCrashLog(logPath, string(output))
-			}
-		}
-		if err != nil {
-			return fmt.Errorf("Nix preflight failed during %s: %w\n%s", check.name, err, strings.TrimSpace(string(output)))
-		}
-	}
-	return nil
-}
 
 func (m *model) runStep(stepIdx int) tea.Cmd {
 	return func() tea.Msg {

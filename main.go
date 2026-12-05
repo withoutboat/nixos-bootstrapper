@@ -901,9 +901,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				"--override-input", "nix-home", "path:/root/nix/nix-home",
 				"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
 				"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
-				"--no-root-passwd",
-				"--option", "eval-cache", "false",
-				"--option", "tarball-ttl", "0")
+				"--no-root-passwd")
 			cmd.Dir = m.nixCoreDir
 			cmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			stdout, err := cmd.StdoutPipe()

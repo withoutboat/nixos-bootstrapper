@@ -869,9 +869,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			if m.targetEFIDisk == "" {
 				bootPart := partitionPath(disk, bootPartNum)
-				exec.Command("mkdir", "-p", "/mnt/boot").Run()
-				if out, err := exec.Command("mount", bootPart, "/mnt/boot").CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to mount boot: %v\nOutput: %s", err, string(out))}
+				exec.Command("mkdir", "-p", "/mnt/efi").Run()
+				if out, err := exec.Command("mount", bootPart, "/mnt/efi").CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to mount EFI: %v\nOutput: %s", err, string(out))}
 				}
 			} else {
 				exec.Command("mkdir", "-p", "/mnt/efi").Run()
@@ -929,11 +929,22 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err != nil {
 				return errMsg{err: err}
 			}
-			out, err := exec.Command("nixos-generate-config", "--show-hardware-config").CombinedOutput()
+			out, err := exec.Command("nixos-generate-config", "--no-filesystems", "--show-hardware-config").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("hardware topology inspection failed: %v\nOutput: %s", err, string(out))}
 			}
-			configStr := string(out)
+			efiDevice := "/dev/disk/by-partlabel/boot"
+			if m.targetEFIDisk != "" {
+				uuid, uuidErr := exec.Command("blkid", "-s", "UUID", "-o", "value", m.targetEFIDisk).CombinedOutput()
+				if uuidErr != nil || strings.TrimSpace(string(uuid)) == "" {
+					return errMsg{err: fmt.Errorf("failed to resolve UUID for selected EFI partition %s: %v\nOutput: %s", m.targetEFIDisk, uuidErr, string(uuid))}
+				}
+				efiDevice = filepath.Join("/dev/disk/by-uuid", strings.TrimSpace(string(uuid)))
+			}
+			configStr, err := appendTargetFilesystemConfiguration(string(out), efiDevice)
+			if err != nil {
+				return errMsg{err: err}
+			}
 			cpuProfile := detectCPU()
 			gpuProfile := detectGPU()
 			nvidiaOpen := isNvidiaOpenCapable()
@@ -1306,6 +1317,29 @@ func getWiFiNetworks() []string {
 	}
 	ssids = append(ssids, "Manual Entry")
 	return ssids
+}
+
+func appendTargetFilesystemConfiguration(hardwareConfig, efiDevice string) (string, error) {
+	config := strings.TrimSpace(hardwareConfig)
+	if !strings.HasSuffix(config, "}") {
+		return "", fmt.Errorf("generated hardware configuration has no closing module brace")
+	}
+	config = strings.TrimSuffix(config, "}")
+	config += fmt.Sprintf(`
+
+  fileSystems."/" = {
+    device = "/dev/mapper/cryptroot";
+    fsType = "ext4";
+  };
+
+  fileSystems."/efi" = {
+    device = %s;
+    fsType = "vfat";
+    options = [ "fmask=0022" "dmask=0022" ];
+  };
+}
+`, nixStringLiteral(efiDevice))
+	return config, nil
 }
 
 func renderRuntimeConfiguration(spec runtimeSpec, intelID, nvidiaID string) string {

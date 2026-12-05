@@ -141,7 +141,7 @@ func initialModel(restored hotReloadState) model {
 			{name: "Validate YubiKey and extract serial", log: "Pending..."},
 			{name: "Generate transient age key", log: "Pending..."},
 			{name: "Generate runtime hardware configuration", log: "Pending..."},
-			{name: "Validate flake, evaluate and build system", log: "Pending..."},
+			{name: "Evaluate selected host configuration", log: "Pending..."},
 			{name: "Provision YubiKey challenge-response", log: "Pending..."},
 			{name: "Partition and mount target disk", log: "Pending..."},
 			{name: "Install NixOS and persist workspace", log: "Pending..."},
@@ -710,6 +710,18 @@ func commitDeploymentConfiguration(repoDir, host string) error {
 
 // runNixPreflight validates the selected host and builds its system closure without
 // touching the target disk. The same function is used by installation and --check.
+func nixPreflightChecks(host string) []nixCheckCommand {
+	systemAttr := fmt.Sprintf(".#nixosConfigurations.%s.config.system.build.toplevel", host)
+	return []nixCheckCommand{
+		{
+			name: "selected system derivation evaluation",
+			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
+		},
+	}
+}
+
+// runNixPreflight performs a fast evaluation-only check for the selected host.
+// The actual system closure is built once by nixos-install.
 func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
 	if err := validateHostName(host); err != nil {
 		return err
@@ -724,30 +736,18 @@ func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
 		return fmt.Errorf("preflight age key is unavailable at %s: %w", ageKeyPath, err)
 	}
 
-	systemAttr := fmt.Sprintf(".#nixosConfigurations.%s.config.system.build.toplevel", host)
 	overrides := []string{
 		"--override-input", "nix-home", "path:/root/nix/nix-home",
 		"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
 		"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
 	}
-	// Evaluate only the selected host. "nix flake check --no-build" walks every
-	// flake output, including unrelated host configurations, and can fail on
-	// import-from-derivation inputs (for example Stylix/Base16) because --no-build
-	// deliberately refuses to realise the derivations needed during evaluation.
-	// The selected-host drvPath evaluation below performs the required evaluation;
-	// the following build then validates the complete system closure.
-	checks := []nixCheckCommand{
-		{
-			name: "selected system derivation evaluation",
-			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
-		},
-		{
-			name: "selected system closure build",
-			args: []string{"build", systemAttr, "--no-link", "--no-write-lock-file", "--print-build-logs", "--show-trace"},
-		},
-	}
+	// Do not build the system closure here: nixos-install performs that build
+	// immediately afterwards. Keeping both operations duplicated made preflight
+	// take as long as installation while providing no additional validation.
+	checks := nixPreflightChecks(host)
 
 	for _, check := range checks {
+		checkStarted := time.Now()
 		args := append(append([]string{}, check.args...), overrides...)
 		cmd := exec.Command("nix", args...)
 		cmd.Dir = repoDir
@@ -758,14 +758,15 @@ func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
 			"GIT_CONFIG_VALUE_0=*",
 		)
 		output, err := cmd.CombinedOutput()
+		elapsed := time.Since(checkStarted).Round(time.Millisecond)
 		if logPath != "" {
-			appendCrashLog(logPath, fmt.Sprintf("🧪 Nix preflight: %s", check.name))
+			appendCrashLog(logPath, fmt.Sprintf("🧪 Nix preflight: %s completed in %s", check.name, elapsed))
 			if len(output) > 0 {
 				appendCrashLog(logPath, string(output))
 			}
 		}
 		if err != nil {
-			return fmt.Errorf("Nix preflight failed during %s: %w\n%s", check.name, err, strings.TrimSpace(string(output)))
+			return fmt.Errorf("Nix preflight failed during %s after %s: %w\n%s", check.name, elapsed, err, strings.TrimSpace(string(output)))
 		}
 	}
 	return nil
@@ -773,6 +774,14 @@ func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
 
 func (m *model) runStep(stepIdx int) tea.Cmd {
 	return func() tea.Msg {
+		stepStarted := time.Now()
+		stepName := fmt.Sprintf("step %d", stepIdx)
+		if stepIdx >= 0 && stepIdx < len(m.steps) {
+			stepName = m.steps[stepIdx].name
+		}
+		defer func() {
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Step %d (%s) finished in %s", stepIdx, stepName, time.Since(stepStarted).Round(time.Millisecond)))
+		}()
 		switch stepIdx {
 		case 0:
 			requiredTools := []string{"ykman", "pamu2fcfg", "systemd-cryptenroll", "git"}
@@ -798,9 +807,12 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			for _, repository := range repositories {
 				repoPath := filepath.Join(workspaceDir, repository)
 				repoURL := fmt.Sprintf("https://github.com/withoutboat/%s.git", repository)
-				if out, err := exec.Command("git", "clone", repoURL, repoPath).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to clone %s into %s: %w\nOutput: %s", repository, repoPath, err, string(out))}
+				cloneStarted := time.Now()
+				cloneCmd := exec.Command("git", "clone", "--depth", "1", "--single-branch", "--no-tags", repoURL, repoPath)
+				if out, err := cloneCmd.CombinedOutput(); err != nil {
+					return errMsg{err: fmt.Errorf("failed to shallow-clone %s into %s: %w\nOutput: %s", repository, repoPath, err, string(out))}
 				}
+				appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Cloned %s in %s", repository, time.Since(cloneStarted).Round(time.Millisecond)))
 				revision, err := exec.Command("git", "-C", repoPath, "rev-parse", "HEAD").CombinedOutput()
 				if err != nil {
 					return errMsg{err: fmt.Errorf("failed to resolve %s clone revision: %w\nOutput: %s", repository, err, string(revision))}
@@ -1011,14 +1023,20 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err := os.MkdirAll(userHomeDir, 0755); err != nil {
 				return errMsg{err: fmt.Errorf("failed to create target user home: %w", err)}
 			}
+			copyStarted := time.Now()
 			if out, err := exec.Command("cp", "-a", workspaceDir, persistedWorkspace).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to persist Nix workspace to %s: %v\nOutput: %s", persistedWorkspace, err, string(out))}
 			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Persisted Nix workspace copy in %s", time.Since(copyStarted).Round(time.Millisecond)))
+			chownStarted := time.Now()
 			if out, err := exec.Command("chown", "-R", "1000:100", persistedWorkspace).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to set ownership on %s: %v\nOutput: %s", persistedWorkspace, err, string(out))}
 			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Changed workspace ownership in %s", time.Since(chownStarted).Round(time.Millisecond)))
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Persisted Nix workspace: %s (nix-core deployment commit %s)", persistedWorkspace, strings.TrimSpace(string(commit))))
-			_ = exec.Command("sync").Run()
+			// The installer reads its source from the live workspace, not this
+			// persisted copy. A global sync here flushes unrelated filesystems too;
+			// normal filesystem writeback is sufficient for this non-critical cache.
 			targetFlake := fmt.Sprintf("%s#%s", m.nixCoreDir, m.hosts[m.selectedHost])
 
 			cmd := exec.Command("nixos-install",
@@ -1038,8 +1056,13 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err := cmd.Start(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to start deployment: %v", err)}
 			}
+			installStarted := time.Now()
+			appendCrashLog(m.crashLogPath, "🚀 nixos-install started; the system closure will be built by the installer.")
 			msgChan := make(chan tea.Msg)
 			go func(ch chan tea.Msg, homeDir string) {
+				defer func() {
+					appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ nixos-install process finished in %s", time.Since(installStarted).Round(time.Millisecond)))
+				}()
 				scanner := bufio.NewScanner(stdout)
 				for scanner.Scan() {
 					ch <- logMsg(scanner.Text())

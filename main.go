@@ -1170,12 +1170,12 @@ func getAvailableDisks() []string {
 func getEFIPartitions() []string {
 	var partitions []string
 	fmt.Println("[DEBUG] Starting getEFIPartitions()...")
-	cmd := exec.Command("lsblk", "-l", "-n", "-p", "-o", "NAME,SIZE,PKNAME,DISK-SIZE")
+	cmd := exec.Command("lsblk", "-l", "-n", "-p", "-o", "NAME,SIZE,PKNAME,DISKSIZE")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		fmt.Printf("[DEBUG] ERROR running lsblk: %v\nOutput: %s\n", err, string(out))
 		fmt.Println("[DEBUG] Trying absolute path /run/current-system/sw/bin/lsblk...")
-		cmd = exec.Command("/run/current-system/sw/bin/lsblk", "-l", "-n", "-p", "-o", "NAME,SIZE,PKNAME,DISK-SIZE")
+		cmd = exec.Command("/run/current-system/sw/bin/lsblk", "-l", "-n", "-p", "-o", "NAME,SIZE,PKNAME,DISKSIZE")
 		out, err = cmd.CombinedOutput()
 		if err != nil {
 			fmt.Printf("[DEBUG] ERROR running absolute lsblk: %v\nOutput: %s\n", err, string(out))

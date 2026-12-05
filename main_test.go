@@ -169,6 +169,41 @@ func TestDiscoverHostsUsesDirectoriesAndExcludesISOInstaller(t *testing.T) {
 }
 
 
+func TestFIDO2EnrollmentArgsRequirePINAndUserPresence(t *testing.T) {
+	args := fido2EnrollmentArgs("/dev/nvme0n1p2", "/tmp/luks-key")
+	joined := strings.Join(args, " ")
+	for _, required := range []string{
+		"--fido2-device=auto",
+		"--fido2-with-client-pin=yes",
+		"--fido2-with-user-presence=yes",
+		"--unlock-key-file=/tmp/luks-key",
+		"/dev/nvme0n1p2",
+	} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("expected enrollment args to contain %q, got %q", required, joined)
+		}
+	}
+}
+
+func TestRequireSystemdFIDO2Token(t *testing.T) {
+	metadata := []byte(`{"tokens":{"0":{"type":"systemd-fido2","keyslots":["0"]}}}`)
+	if err := requireSystemdFIDO2Token(metadata); err != nil {
+		t.Fatalf("expected systemd FIDO2 token to be accepted: %v", err)
+	}
+}
+
+func TestRequireSystemdFIDO2TokenRejectsMissingToken(t *testing.T) {
+	for _, metadata := range [][]byte{
+		[]byte(`{"tokens":{}}`),
+		[]byte(`{"tokens":{"0":{"type":"systemd-tpm2"}}}`),
+		[]byte(`not-json`),
+	} {
+		if err := requireSystemdFIDO2Token(metadata); err == nil {
+			t.Fatalf("expected metadata %q to be rejected", metadata)
+		}
+	}
+}
+
 func TestValidateMasterPassphrase(t *testing.T) {
 	valid := []string{"12345678", "  secure passphrase  "}
 	for _, passphrase := range valid {

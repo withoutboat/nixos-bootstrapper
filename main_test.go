@@ -8,6 +8,23 @@ import (
 	"testing"
 )
 
+func TestParseCryptsetupDevice(t *testing.T) {
+	status := " /dev/mapper/cryptroot is active.\n  type:    LUKS2\n  device:  /dev/nvme0n1p2\n"
+	got, err := parseCryptsetupDevice(status)
+	if err != nil {
+		t.Fatalf("parseCryptsetupDevice returned error: %v", err)
+	}
+	if got != "/dev/nvme0n1p2" {
+		t.Fatalf("expected backing device /dev/nvme0n1p2, got %q", got)
+	}
+}
+
+func TestParseCryptsetupDeviceRejectsInactiveMapping(t *testing.T) {
+	if _, err := parseCryptsetupDevice("Device /dev/mapper/cryptroot is not active."); err == nil {
+		t.Fatal("expected inactive mapping to be rejected")
+	}
+}
+
 func TestEFIPartitionListArgsUseSupportedLSBLKColumns(t *testing.T) {
 	args := efiPartitionListArgs()
 	got := strings.Join(args, " ")

@@ -1125,16 +1125,22 @@ func verifyLUKSFIDO2Token(device string) error {
 func requireSystemdFIDO2Token(metadata []byte) error {
 	var header struct {
 		Tokens map[string]struct {
-			Type string `json:"type"`
+			Type                    string `json:"type"`
+			FIDO2ClientPINRequired  bool   `json:"fido2-clientPin-required"`
+			FIDO2UserPresenceRequired bool `json:"fido2-up-required"`
 		} `json:"tokens"`
 	}
 	if err := json.Unmarshal(metadata, &header); err != nil {
 		return fmt.Errorf("parse LUKS2 JSON metadata: %w", err)
 	}
 	for _, token := range header.Tokens {
-		if token.Type == "systemd-fido2" {
-			return nil
+		if token.Type != "systemd-fido2" {
+			continue
 		}
+		if !token.FIDO2ClientPINRequired || !token.FIDO2UserPresenceRequired {
+			return fmt.Errorf("systemd-fido2 token does not enforce both client PIN and user presence (clientPin-required=%t, up-required=%t)", token.FIDO2ClientPINRequired, token.FIDO2UserPresenceRequired)
+		}
+		return nil
 	}
 	return fmt.Errorf("LUKS2 metadata contains no systemd-fido2 token")
 }

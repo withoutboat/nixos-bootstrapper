@@ -23,7 +23,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 31 (Remove NixOS configuration preflight)"
+var BuildDate = "version 32 (Full-history flake deployment)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -695,7 +695,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to create temporary nix-core directory: %v", err)}
 			}
 			repoDir := filepath.Join(tempDir, "nix-core")
-			if out, err := exec.Command("git", "clone", "--depth", "1", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
+			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-core.git", repoDir).CombinedOutput(); err != nil {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
 			}
@@ -943,11 +943,11 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", m.nixCoreDir, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
-			flakeRef := fmt.Sprintf("git+file://%s", m.nixCoreDir)
-			targetFlake := fmt.Sprintf("%s#%s", flakeRef, m.hosts[m.selectedHost])
+			targetFlake := fmt.Sprintf("%s#%s", m.nixCoreDir, m.hosts[m.selectedHost])
 
 
-			cmd := exec.Command("nixos-install", "--flake", targetFlake, "--no-root-passwd", "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
+			cmd := exec.Command("nixos-install", "--root", "/mnt", "--flake", targetFlake, "--no-root-passwd", "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
+			cmd.Dir = m.nixCoreDir
 			cmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			stdout, err := cmd.StdoutPipe()
 			if err != nil {

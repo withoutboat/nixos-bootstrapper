@@ -676,8 +676,14 @@ func commitDeploymentConfiguration(repoDir, host string) error {
 	if output, err := gitDir("add", "-A").CombinedOutput(); err != nil {
 		return fmt.Errorf("failed to stage deployment configuration: %w\nOutput: %s", err, string(output))
 	}
-	if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to commit deployment configuration: %w\nOutput: %s", err, string(output))
+	status, err := gitDir("status", "--porcelain").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("failed to inspect deployment repository status: %w\nOutput: %s", err, string(status))
+	}
+	if strings.TrimSpace(string(status)) != "" {
+		if output, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to commit deployment configuration: %w\nOutput: %s", err, string(output))
+		}
 	}
 	commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
 	if err != nil {
@@ -1360,6 +1366,10 @@ func nixStringLiteral(value string) string {
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "--check" {
+		if err := commitDeploymentConfiguration("/root/nix/nix-core", os.Args[2]); err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to prepare host configuration for Nix preflight: %v\n", err)
+			os.Exit(1)
+		}
 		if err := runNixPreflight("/root/nix/nix-core", os.Args[2], "/tmp/age.key", ""); err != nil {
 			fmt.Fprintf(os.Stderr, "Nix preflight failed: %v\n", err)
 			os.Exit(1)

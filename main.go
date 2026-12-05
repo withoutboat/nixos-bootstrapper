@@ -874,12 +874,18 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if out, err := luksOpenCmd.CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to open LUKS container: %v\nOutput: %s", err, string(out))}
 			}
+			if err := verifyEncryptedRoot(rootPart); err != nil {
+				return errMsg{err: fmt.Errorf("refusing to continue without an active LUKS root: %w", err)}
+			}
 			if out, err := exec.Command("mkfs.ext4", "-F", "-L", "nixos", "/dev/mapper/cryptroot").CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to format cryptroot (ext4): %v\nOutput: %s", err, string(out))}
 			}
 			exec.Command("udevadm", "settle").Run()
 			if out, err := exec.Command("mount", "/dev/mapper/cryptroot", "/mnt").CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to mount decrypted root: %v\nOutput: %s", err, string(out))}
+			}
+			if err := verifyEncryptedMount(); err != nil {
+				return errMsg{err: fmt.Errorf("refusing to continue: /mnt is not backed by the encrypted LUKS root: %w", err)}
 			}
 			if m.targetEFIDisk == "" {
 				bootPart := partitionPath(disk, bootPartNum)
@@ -980,6 +986,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			}
 			return stepCompleteMsg(stepIdx)
 		case 7:
+			if err := verifyEncryptedMount(); err != nil {
+				return errMsg{err: fmt.Errorf("refusing to run nixos-install without an encrypted root mounted at /mnt: %w", err)}
+			}
 			userHomeDir := fmt.Sprintf("/mnt/home/%s", m.username)
 			workspaceDir := filepath.Dir(m.nixCoreDir)
 			persistedWorkspace := filepath.Join(userHomeDir, "nix")
@@ -1150,6 +1159,77 @@ func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 		}
 		return stepCompleteMsg(7)
 	}
+}
+
+func parseCryptsetupDevice(status string) (string, error) {
+	for _, line := range strings.Split(status, "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), ":")
+		if ok && strings.TrimSpace(key) == "device" {
+			device := strings.TrimSpace(value)
+			if device != "" {
+				return device, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("cryptsetup status does not report an active backing device")
+}
+
+func verifyEncryptedRoot(rootPart string) error {
+	if out, err := exec.Command("cryptsetup", "isLuks", rootPart).CombinedOutput(); err != nil {
+		return fmt.Errorf("root partition %s is not a valid LUKS container: %w (output: %s)", rootPart, err, strings.TrimSpace(string(out)))
+	}
+	status, err := exec.Command("cryptsetup", "status", "cryptroot").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("LUKS mapping cryptroot is not active: %w (output: %s)", err, strings.TrimSpace(string(status)))
+	}
+	device, err := parseCryptsetupDevice(string(status))
+	if err != nil {
+		return err
+	}
+	want, wantErr := filepath.EvalSymlinks(rootPart)
+	got, gotErr := filepath.EvalSymlinks(device)
+	if wantErr == nil {
+		rootPart = want
+	}
+	if gotErr == nil {
+		device = got
+	}
+	if filepath.Clean(device) != filepath.Clean(rootPart) {
+		return fmt.Errorf("cryptroot maps %s, expected %s", device, rootPart)
+	}
+	return nil
+}
+
+func verifyEncryptedMount() error {
+	status, err := exec.Command("cryptsetup", "status", "cryptroot").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("LUKS mapping cryptroot is not active: %w (output: %s)", err, strings.TrimSpace(string(status)))
+	}
+	device, err := parseCryptsetupDevice(string(status))
+	if err != nil {
+		return err
+	}
+	if out, err := exec.Command("cryptsetup", "isLuks", device).CombinedOutput(); err != nil {
+		return fmt.Errorf("cryptroot backing device %s is not LUKS: %w (output: %s)", device, err, strings.TrimSpace(string(out)))
+	}
+	mounted, err := exec.Command("findmnt", "-n", "-o", "SOURCE", "--target", "/mnt").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("cannot determine the filesystem mounted at /mnt: %w (output: %s)", err, strings.TrimSpace(string(mounted)))
+	}
+	source := strings.TrimSpace(string(mounted))
+	mapper := "/dev/mapper/cryptroot"
+	resolvedSource, sourceErr := filepath.EvalSymlinks(source)
+	resolvedMapper, mapperErr := filepath.EvalSymlinks(mapper)
+	if sourceErr == nil {
+		source = resolvedSource
+	}
+	if mapperErr == nil {
+		mapper = resolvedMapper
+	}
+	if filepath.Clean(source) != filepath.Clean(mapper) {
+		return fmt.Errorf("/mnt is mounted from %s, expected %s", source, mapper)
+	}
+	return nil
 }
 
 func getAvailableDisks() []string {

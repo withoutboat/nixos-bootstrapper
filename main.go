@@ -115,7 +115,6 @@ type yubiEnrollRequestMsg struct {
 type yubiEnrollFinishedMsg struct {
 	err      error
 	homeDir  string
-	buildDir string
 }
 type triggerRestartMsg struct{ binaryPath string }
 type uploadFinishedMsg struct {

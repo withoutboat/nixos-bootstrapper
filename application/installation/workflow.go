@@ -7,13 +7,16 @@ import (
 	"nixos-bootstrapper/application/installation/steps/connectnetwork"
 	"nixos-bootstrapper/application/installation/steps/deploysystem"
 	"nixos-bootstrapper/application/installation/steps/enrolldiskunlocktoken"
+	"nixos-bootstrapper/application/installation/steps/evaluateconfiguration"
 	"nixos-bootstrapper/application/installation/steps/finalize"
 	"nixos-bootstrapper/application/installation/steps/generateconfiguration"
 	"nixos-bootstrapper/application/installation/steps/inspectsecuritytoken"
 	"nixos-bootstrapper/application/installation/steps/preflight"
+	"nixos-bootstrapper/application/installation/steps/preparedeployment"
 	"nixos-bootstrapper/application/installation/steps/preparedeploymentkey"
 	"nixos-bootstrapper/application/installation/steps/preparedeploymentsource"
 	"nixos-bootstrapper/application/installation/steps/preparestorage"
+	"nixos-bootstrapper/application/installation/steps/prepareuserenvironment"
 	"nixos-bootstrapper/application/installation/steps/provisionsecuritytoken"
 	"nixos-bootstrapper/processes/orchestrator"
 )
@@ -27,7 +30,10 @@ const (
 	StepPrepareDeploymentKey       = preparedeploymentkey.ID
 	StepProvisionSecurityToken     = provisionsecuritytoken.ID
 	StepGenerateConfiguration      = generateconfiguration.ID
-	StepDeploySystem               = deploysystem.ID
+	StepPrepareUserEnvironment     = prepareuserenvironment.ID
+	StepPrepareDeployment          = preparedeployment.ID
+	StepEvaluateConfiguration      = evaluateconfiguration.ID
+	StepInstallSystem              = deploysystem.ID
 	StepEnrollDiskUnlockToken      = enrolldiskunlocktoken.ID
 	StepFinalize                   = finalize.ID
 )
@@ -51,7 +57,10 @@ func buildWorkflow(config Config, operations Operations) ([]orchestrator.Step, e
 		preparedeploymentkey.New(bind(operations.PrepareDeploymentKey, config)),
 		provisionsecuritytoken.New(bind(operations.ProvisionSecurityToken, config)),
 		generateconfiguration.New(bind(operations.GenerateConfiguration, config)),
-		deploysystem.New(bind(operations.DeploySystem, config)),
+		prepareuserenvironment.New(bind(operations.PrepareUserEnvironment, config)),
+		preparedeployment.New(bind(operations.PrepareDeployment, config)),
+		evaluateconfiguration.New(bind(operations.EvaluateConfiguration, config)),
+		deploysystem.New(bind(operations.InstallSystem, config)),
 		enrolldiskunlocktoken.New(bind(operations.EnrollDiskUnlockToken, config)),
 		finalize.New(bind(operations.Finalize, config)),
 	}

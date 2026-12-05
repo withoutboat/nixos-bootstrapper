@@ -38,7 +38,10 @@ type Operations struct {
 	PrepareDeploymentKey      Operation
 	ProvisionSecurityToken    Operation
 	GenerateConfiguration     Operation
-	DeploySystem              Operation
+	PrepareUserEnvironment    Operation
+	PrepareDeployment         Operation
+	EvaluateConfiguration     Operation
+	InstallSystem             Operation
 	EnrollDiskUnlockToken     Operation
 	Finalize                  Operation
 }

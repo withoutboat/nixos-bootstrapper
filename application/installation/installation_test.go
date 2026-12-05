@@ -18,7 +18,10 @@ func testOperations(operation Operation) Operations {
 		PrepareDeploymentKey:    operation,
 		ProvisionSecurityToken:  operation,
 		GenerateConfiguration:   operation,
-		DeploySystem:            operation,
+		PrepareUserEnvironment:  operation,
+		PrepareDeployment:       operation,
+		EvaluateConfiguration:   operation,
+		InstallSystem:           operation,
 		EnrollDiskUnlockToken:   operation,
 		Finalize:                operation,
 	}
@@ -49,7 +52,7 @@ func TestNewRequiresInstallationChoices(t *testing.T) {
 func TestNewRequiresEveryOperation(t *testing.T) {
 	config := Config{Host: "host", TargetDisk: "/dev/sda", Username: "user"}
 	operations := testOperations(func(context.Context, Config) error { return nil })
-	operations.EnrollDiskUnlockToken = nil
+	operations.InstallSystem = nil
 
 	if _, err := New(config, operations, orchestrator.Options{}); err == nil {
 		t.Fatal("expected missing operation error")
@@ -84,7 +87,10 @@ func TestRunExecutesInstallationWorkflowInDependencyOrder(t *testing.T) {
 		PrepareDeploymentKey:    record(StepPrepareDeploymentKey),
 		ProvisionSecurityToken:  record(StepProvisionSecurityToken),
 		GenerateConfiguration:   record(StepGenerateConfiguration),
-		DeploySystem:            record(StepDeploySystem),
+		PrepareUserEnvironment:  record(StepPrepareUserEnvironment),
+		PrepareDeployment:       record(StepPrepareDeployment),
+		EvaluateConfiguration:   record(StepEvaluateConfiguration),
+		InstallSystem:           record(StepInstallSystem),
 		EnrollDiskUnlockToken:   record(StepEnrollDiskUnlockToken),
 		Finalize:                record(StepFinalize),
 	}, orchestrator.Options{MaxParallelism: 4})
@@ -106,7 +112,10 @@ func TestRunExecutesInstallationWorkflowInDependencyOrder(t *testing.T) {
 		StepPrepareDeploymentKey,
 		StepProvisionSecurityToken,
 		StepGenerateConfiguration,
-		StepDeploySystem,
+		StepPrepareUserEnvironment,
+		StepPrepareDeployment,
+		StepEvaluateConfiguration,
+		StepInstallSystem,
 		StepEnrollDiskUnlockToken,
 		StepFinalize,
 	}

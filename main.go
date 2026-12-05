@@ -22,7 +22,7 @@ import (
 )
 
 var Version = "dev"
-var BuildDate = "version 36 (Mandatory verified startup self-update)"
+var BuildDate = "version 37 (Wi-Fi-gated self-update)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -416,6 +416,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case stateDeploying:
 		switch msg := msg.(type) {
+		case triggerRestartMsg:
+			m.shouldRestart = true
+			m.newBinaryPath = msg.binaryPath
+			return m, tea.Quit
 		case tea.KeyMsg:
 			if msg.String() == "ctrl+c" || msg.String() == "q" {
 				return m, tea.Quit
@@ -771,6 +775,20 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					return errMsg{err: fmt.Errorf("wifi connection failed: %v\nOutput: %s", err, string(out))}
 				}
 			}
+
+			// Check for updates only after NetworkManager has connected Wi-Fi.
+			// Update failures are non-fatal: the installer must remain usable offline.
+			appendCrashLog(m.crashLogPath, "[UPDATE] Checking for a newer bootstrapper release after Wi-Fi setup.")
+			binaryPath, latest, updated, updateErr := downloadLatestReleaseBinary(false)
+			if updateErr != nil {
+				appendCrashLog(m.crashLogPath, fmt.Sprintf("[UPDATE] Release check failed; continuing with current version: %v", updateErr))
+			} else if updated {
+				appendCrashLog(m.crashLogPath, fmt.Sprintf("[UPDATE] Verified release %s; restarting bootstrapper.", latest))
+				return triggerRestartMsg{binaryPath: binaryPath}
+			} else {
+				appendCrashLog(m.crashLogPath, fmt.Sprintf("[UPDATE] Bootstrapper is up to date (%s).", latest))
+			}
+
 			workspaceDir := "/root/nix"
 			if err := os.RemoveAll(workspaceDir); err != nil {
 				return errMsg{err: fmt.Errorf("failed to reset workspace %s: %w", workspaceDir, err)}
@@ -1503,21 +1521,6 @@ func main() {
 		return
 	}
 
-	// The Live ISO may carry an old executable on its BOOTSTRAP partition.
-	// Do not expose installer controls until the latest stable release is verified.
-	updatedBinary, updated, updateErr := ensureLatestBootstrapper()
-	if updateErr != nil {
-		fmt.Fprintf(os.Stderr, "[FATAL] Mandatory bootstrapper self-update failed: %v\n", updateErr)
-		os.Exit(1)
-	}
-	if updated {
-		updatedBinary = persistUpdatedBootstrapper(updatedBinary)
-		if err := syscall.Exec(updatedBinary, os.Args, os.Environ()); err != nil {
-			fmt.Fprintf(os.Stderr, "[FATAL] Could not restart with updated bootstrapper: %v\n", err)
-			os.Exit(1)
-		}
-		os.Exit(1)
-	}
 
 	restoredState, err := consumeHotReloadStateFromEnv()
 	if err != nil {

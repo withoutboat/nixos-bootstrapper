@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+func TestEFIPartitionListArgsUseSupportedLSBLKColumns(t *testing.T) {
+	args := efiPartitionListArgs()
+	got := strings.Join(args, " ")
+	if got != "-l -n -p -o NAME,SIZE,PKNAME,DISKSIZE" {
+		t.Fatalf("unexpected EFI lsblk arguments: %q", got)
+	}
+	if strings.Contains(got, "DISK-SIZE") {
+		t.Fatalf("lsblk column name must not contain a hyphen: %q", got)
+	}
+}
+
 func TestAppendTargetFilesystemConfiguration(t *testing.T) {
 	hardware := `{ config, lib, pkgs, modulesPath, ... }:
 {

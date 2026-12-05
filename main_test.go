@@ -28,7 +28,7 @@ func TestParseCryptsetupDeviceRejectsInactiveMapping(t *testing.T) {
 func TestEFIPartitionListArgsUseSupportedLSBLKColumns(t *testing.T) {
 	args := efiPartitionListArgs()
 	got := strings.Join(args, " ")
-	if got != "-l -n -p -o NAME,SIZE,PKNAME,DISKSIZE" {
+	if got != "-l -n -p -o NAME,SIZE,PKNAME,PARTTYPE" {
 		t.Fatalf("unexpected EFI lsblk arguments: %q", got)
 	}
 	if strings.Contains(got, "DISK-SIZE") {

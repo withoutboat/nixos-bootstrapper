@@ -1323,7 +1323,7 @@ func nixStringLiteral(value string) string {
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "--check" {
 		if err := runNixPreflight("/root/nix/nix-core", os.Args[2], "/tmp/age.key", ""); err != nil {
-			fmt.Fprintf(os.Stderr, "Nix preflight failed: %v\\n", err)
+			fmt.Fprintf(os.Stderr, "Nix preflight failed: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println("Nix preflight passed: flake evaluation, system evaluation and build succeeded.")

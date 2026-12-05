@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 29 (Evaluate the exact preflighted nix-core clone)"
+var BuildDate = "version 30 (Separate Nix stdout and stderr during preflight)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -680,19 +680,33 @@ func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
 func discoverNixOSConfigurations(repoDir string) ([]string, []byte, error) {
 	cmd := exec.Command("nix", "eval", "--json", ".#nixosConfigurations", "--apply", "builtins.attrNames", "--option", "eval-cache", "false", "--option", "tarball-ttl", "0")
 	cmd.Dir = repoDir
-	out, err := cmd.CombinedOutput()
+
+	// Nix diagnostics (including the dirty Git tree warning) are written to
+	// stderr. Keep stderr out of stdout: stdout is the machine-readable JSON
+	// contract consumed below.
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, out, fmt.Errorf("nix eval failed: %w; stderr: %s", err, strings.TrimSpace(stderr.String()))
+	}
+
+	configurations, err := decodeNixOSConfigurations(out)
 	if err != nil {
 		return nil, out, err
 	}
+	return configurations, out, nil
+}
 
+func decodeNixOSConfigurations(out []byte) ([]string, error) {
 	var configurations []string
-	if err := json.Unmarshal(out, &configurations); err != nil {
-		return nil, out, fmt.Errorf("invalid nix eval JSON output: %w", err)
+	if err := json.Unmarshal(bytes.TrimSpace(out), &configurations); err != nil {
+		return nil, fmt.Errorf("invalid nix eval JSON stdout: %w", err)
 	}
 	if len(configurations) == 0 {
-		return nil, out, fmt.Errorf("flake exports no nixosConfigurations")
+		return nil, fmt.Errorf("flake exports no nixosConfigurations")
 	}
-	return configurations, out, nil
+	return configurations, nil
 }
 
 func containsString(values []string, target string) bool {

@@ -821,7 +821,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("cloned nix-core revision %s does not match origin HEAD %q; refusing to continue with a stale repository", strings.TrimSpace(string(cloneCommit)), strings.TrimSpace(string(remoteHead)))}
 			}
-			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Cloned nix-core origin HEAD: %s", strings.TrimSpace(string(cloneCommit))))
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Initial cloned nix-core HEAD (before generated host configuration): %s", strings.TrimSpace(string(cloneCommit))))
 
 			appendCrashLog(m.crashLogPath, "🔄 Resolving deployment flake inputs before any destructive disk operation...")
 			if out, err := refreshDeploymentFlakeInputs(repoDir); err != nil {

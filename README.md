@@ -53,6 +53,12 @@ Replace `N` with your USB disk number from `diskutil list` (for example, `disk2`
 ⚠️ Do not use commands that auto-select the disk.  
 ⚠️ Be careful: the selected disk will be completely overwritten.
 
+## Mandatory bootstrapper self-update
+
+Every normal launch checks the latest stable GitHub Release before displaying the installer or allowing disk operations. If a newer release exists, the bootstrapper downloads the Linux amd64 archive and its published SHA-256 checksum, verifies the archive, extracts the executable into a temporary directory, and replaces itself with the verified binary using `exec`.
+
+The release workflow embeds its semantic version in the binary. Diagnostic commands such as `--check` and `--upload-crash-log` bypass the startup update check. If GitHub is unreachable, release assets are missing, or checksum verification fails, startup stops safely; installation does not continue with an unverified or stale binary.
+
 ## Boot from USB and run installation
 
 1. Boot the target machine from the USB drive (Boot Menu/UEFI).
@@ -148,7 +154,7 @@ Releases are published manually through GitHub Actions:
 4. Enter a new semantic version, for example `0.1.52` (the `v` prefix is optional).
 5. Start the workflow.
 
-The workflow validates that the version is new, runs `go test ./...`, builds a static Linux amd64 binary, and publishes a GitHub Release tagged `v<version>`.
+The workflow validates that the version is new, runs `go test ./...`, builds a static Linux amd64 binary with the release version embedded, and publishes a GitHub Release tagged `v<version>`.
 
 Each release contains:
 - `nixos-bootstrapper-linux-amd64.tar.gz`

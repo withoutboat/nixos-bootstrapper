@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 27 (Keep original nix-core Git clone for deployment)"
+var BuildDate = "version 28 (Preserve and verify nix-core Git source)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -731,6 +731,23 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to clone nix-core for host discovery: %v\nOutput: %s", err, string(out))}
 			}
+			cloneCommit, err := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").CombinedOutput()
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to resolve cloned nix-core revision: %v\nOutput: %s", err, string(cloneCommit))}
+			}
+			remoteHead, err := exec.Command("git", "-C", repoDir, "ls-remote", "origin", "HEAD").CombinedOutput()
+			if err != nil {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("failed to resolve nix-core origin HEAD: %v\nOutput: %s", err, string(remoteHead))}
+			}
+			remoteFields := strings.Fields(string(remoteHead))
+			if len(remoteFields) == 0 || remoteFields[0] != strings.TrimSpace(string(cloneCommit)) {
+				_ = os.RemoveAll(tempDir)
+				return errMsg{err: fmt.Errorf("cloned nix-core revision %s does not match origin HEAD %q; refusing to continue with a stale repository", strings.TrimSpace(string(cloneCommit)), strings.TrimSpace(string(remoteHead)))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Cloned nix-core origin HEAD: %s", strings.TrimSpace(string(cloneCommit))))
+
 			appendCrashLog(m.crashLogPath, "🔄 Resolving deployment flake inputs before any destructive disk operation...")
 			if out, err := refreshDeploymentFlakeInputs(repoDir); err != nil {
 				_ = os.RemoveAll(tempDir)
@@ -1078,7 +1095,6 @@ func (m model) finishInstallCmd(homeDir, buildDir string) tea.Cmd {
 		}
 		appendCrashLog(m.crashLogPath, "✅ U2F mapping generated and verified successfully.")
 		_ = exec.Command("chown", "-R", "1000:100", homeDir).Run()
-		if buildDir != "" {\n\t\t\t_ = os.RemoveAll(buildDir)\n\t\t}
 		if m.nixCoreDir != "" {
 			_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
 		}

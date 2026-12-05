@@ -730,17 +730,19 @@ func runNixPreflight(repoDir, host, ageKeyPath, logPath string) error {
 		"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
 		"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
 	}
+	// Evaluate only the selected host. "nix flake check --no-build" walks every
+	// flake output, including unrelated host configurations, and can fail on
+	// import-from-derivation inputs (for example Stylix/Base16) because --no-build
+	// deliberately refuses to realise the derivations needed during evaluation.
+	// The selected-host drvPath evaluation below performs the required evaluation;
+	// the following build then validates the complete system closure.
 	checks := []nixCheckCommand{
 		{
-			name: "flake evaluation",
-			args: []string{"flake", "check", "--no-build", "--no-write-lock-file", "--show-trace"},
-		},
-		{
-			name: "system derivation evaluation",
+			name: "selected system derivation evaluation",
 			args: []string{"eval", "--raw", systemAttr + ".drvPath", "--no-write-lock-file", "--show-trace"},
 		},
 		{
-			name: "system closure build",
+			name: "selected system closure build",
 			args: []string{"build", systemAttr, "--no-link", "--no-write-lock-file", "--print-build-logs", "--show-trace"},
 		},
 	}

@@ -155,6 +155,70 @@ func downloadLatestReleaseBinary(force bool) (string, string, bool, error) {
  return binaryPath, release.TagName, true, nil
 }
 
+func replaceExecutableFile(sourcePath, destinationPath string) error {
+	source, err := os.Open(sourcePath)
+	if err != nil {
+		return fmt.Errorf("open downloaded executable: %w", err)
+	}
+	defer source.Close()
+
+	destinationDir := filepath.Dir(destinationPath)
+	temp, err := os.CreateTemp(destinationDir, ".nixos-bootstrapper-update-*")
+	if err != nil {
+		return fmt.Errorf("create temporary executable beside current binary: %w", err)
+	}
+	tempPath := temp.Name()
+	defer os.Remove(tempPath)
+
+	if _, err := io.Copy(temp, source); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("copy updated executable: %w", err)
+	}
+	if err := temp.Chmod(0755); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("set updated executable permissions: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("sync updated executable: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close updated executable: %w", err)
+	}
+	if err := os.Rename(tempPath, destinationPath); err != nil {
+		return fmt.Errorf("atomically replace current executable: %w", err)
+	}
+	if dir, err := os.Open(destinationDir); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
+}
+
+// persistUpdatedBootstrapper updates the USB/workspace copy when its mount is
+// writable. Read-only ISO media falls back to the verified /tmp executable.
+func persistUpdatedBootstrapper(downloadedPath string) string {
+	currentPath, err := os.Executable()
+	if err != nil {
+		fmt.Printf("[UPDATE] Cannot locate current executable; using temporary copy: %v\\n", err)
+		return downloadedPath
+	}
+	currentPath, err = filepath.Abs(currentPath)
+	if err != nil {
+		return downloadedPath
+	}
+	info, err := os.Lstat(currentPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return downloadedPath
+	}
+	if err := replaceExecutableFile(downloadedPath, currentPath); err != nil {
+		fmt.Printf("[UPDATE] Current media is not writable; using verified temporary copy: %v\\n", err)
+		return downloadedPath
+	}
+	fmt.Printf("[UPDATE] Persisted updated executable at %s\\n", currentPath)
+	return currentPath
+}
+
 func ensureLatestBootstrapper() (string, bool, error) {
  fmt.Printf("[UPDATE] Checking latest bootstrapper release (current: %s)...\n", Version)
  binaryPath, latest, updated, err := downloadLatestReleaseBinary(false)

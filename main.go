@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 26 (Preflight NixOS host outputs before disk operations)"
+var BuildDate = "version 27 (Keep original nix-core Git clone for deployment)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -932,25 +932,25 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				{"config", "user.email", "boot@strapper.org"},
 			} {
 				if out, err := gitDir(args...).CombinedOutput(); err != nil {
-					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\\nOutput: %s", err, string(out))}
+					return errMsg{err: fmt.Errorf("failed to configure deployment repository Git identity: %v\nOutput: %s", err, string(out))}
 				}
 			}
 			if out, err := gitDir("add", "-A").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\\nOutput: %s", err, string(out))}
+				return errMsg{err: fmt.Errorf("failed to stage deployment configuration: %v\nOutput: %s", err, string(out))}
 			}
 			if out, err := gitDir("commit", "-m", "bootstrapper deployment configuration").CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\\nOutput: %s", err, string(out))}
+				return errMsg{err: fmt.Errorf("failed to commit deployment configuration: %v\nOutput: %s", err, string(out))}
 			}
 
 			commit, err := gitDir("rev-parse", "HEAD").CombinedOutput()
 			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\\nOutput: %s", err, string(commit))}
+				return errMsg{err: fmt.Errorf("failed to resolve deployment repository commit: %v\nOutput: %s", err, string(commit))}
 			}
 			trackedFiles, err := gitDir("ls-tree", "-r", "--name-only", "HEAD").CombinedOutput()
 			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\\nOutput: %s", err, string(trackedFiles))}
+				return errMsg{err: fmt.Errorf("failed to inspect deployment Git tree: %v\nOutput: %s", err, string(trackedFiles))}
 			}
-			tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\\n")
+			tracked := strings.Split(strings.TrimSpace(string(trackedFiles)), "\n")
 			requiredTrackedPaths := []string{
 				"flake.nix",
 				filepath.ToSlash(filepath.Join("hosts", m.hosts[m.selectedHost], "default.nix")),

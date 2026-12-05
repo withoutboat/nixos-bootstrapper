@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -662,6 +663,112 @@ func refreshDeploymentFlakeInputs(repoDir string) ([]byte, error) {
 		}
 	}
 
+	verification, err := verifyDeploymentFlakeInputs(repoDir)
+	output.Write(verification)
+	if err != nil {
+		return []byte(output.String()), fmt.Errorf("first-party flake input verification failed: %w", err)
+	}
+
+	return []byte(output.String()), nil
+}
+
+type flakeLockNode struct {
+	Inputs map[string]json.RawMessage `json:"inputs"`
+	Locked struct {
+		Owner string `json:"owner"`
+		Repo  string `json:"repo"`
+		Rev   string `json:"rev"`
+	} `json:"locked"`
+}
+
+type flakeLockFile struct {
+	Nodes map[string]flakeLockNode `json:"nodes"`
+}
+
+type deploymentFlakeInput struct {
+	path  []string
+	owner string
+	repo  string
+}
+
+var firstPartyDeploymentInputs = []deploymentFlakeInput{
+	{path: []string{"nix-home"}, owner: "withoutboat", repo: "nix-home"},
+	{path: []string{"nix-home", "nix-neovim"}, owner: "withoutboat", repo: "nix-neovim"},
+	{path: []string{"nix-home", "nix-hyprland"}, owner: "withoutboat", repo: "nix-hyprland"},
+}
+
+func resolveFlakeLockInput(lock flakeLockFile, inputPath []string) (flakeLockNode, error) {
+	nodeName := "root"
+	for _, inputName := range inputPath {
+		node, ok := lock.Nodes[nodeName]
+		if !ok {
+			return flakeLockNode{}, fmt.Errorf("flake.lock node %q is missing", nodeName)
+		}
+		rawRef, ok := node.Inputs[inputName]
+		if !ok {
+			return flakeLockNode{}, fmt.Errorf("flake.lock input %q is missing below node %q", inputName, nodeName)
+		}
+		if err := json.Unmarshal(rawRef, &nodeName); err != nil {
+			return flakeLockNode{}, fmt.Errorf("flake.lock input %q below node %q is not a direct node reference", inputName, nodeName)
+		}
+	}
+	node, ok := lock.Nodes[nodeName]
+	if !ok {
+		return flakeLockNode{}, fmt.Errorf("flake.lock node %q is missing", nodeName)
+	}
+	return node, nil
+}
+
+func validateLockedRevision(inputPath string, lockedRevision string, remoteRevision string) error {
+	if lockedRevision == "" {
+		return fmt.Errorf("%s has no locked Git revision", inputPath)
+	}
+	if remoteRevision == "" {
+		return fmt.Errorf("%s remote HEAD could not be resolved", inputPath)
+	}
+	if lockedRevision != remoteRevision {
+		return fmt.Errorf("%s is locked to %s, but the repository HEAD is %s", inputPath, lockedRevision, remoteRevision)
+	}
+	return nil
+}
+
+func verifyDeploymentFlakeInputs(repoDir string) ([]byte, error) {
+	lockContent, err := os.ReadFile(filepath.Join(repoDir, "flake.lock"))
+	if err != nil {
+		return nil, fmt.Errorf("read flake.lock: %w", err)
+	}
+	var lock flakeLockFile
+	if err := json.Unmarshal(lockContent, &lock); err != nil {
+		return nil, fmt.Errorf("parse flake.lock: %w", err)
+	}
+
+	var output strings.Builder
+	for _, input := range firstPartyDeploymentInputs {
+		path := strings.Join(input.path, "/")
+		node, err := resolveFlakeLockInput(lock, input.path)
+		if err != nil {
+			return []byte(output.String()), err
+		}
+		if node.Locked.Owner != input.owner || node.Locked.Repo != input.repo {
+			return []byte(output.String()), fmt.Errorf("%s resolves to unexpected source %s/%s", path, node.Locked.Owner, node.Locked.Repo)
+		}
+
+		repositoryURL := fmt.Sprintf("https://github.com/%s/%s.git", input.owner, input.repo)
+		remote, err := exec.Command("git", "ls-remote", repositoryURL, "HEAD").CombinedOutput()
+		if err != nil {
+			return []byte(output.String()), fmt.Errorf("resolve %s HEAD: %w (output: %s)", path, err, strings.TrimSpace(string(remote)))
+		}
+		fields := strings.Fields(string(remote))
+		if len(fields) == 0 {
+			return []byte(output.String()), fmt.Errorf("resolve %s HEAD: git ls-remote returned no revision", path)
+		}
+		remoteRevision := fields[0]
+		if err := validateLockedRevision(path, node.Locked.Rev, remoteRevision); err != nil {
+			return []byte(output.String()), err
+		}
+		fmt.Fprintf(&output, "Verified first-party input %s at %s\\n", path, node.Locked.Rev)
+	}
+
 	return []byte(output.String()), nil
 }
 
@@ -721,7 +828,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				_ = os.RemoveAll(tempDir)
 				return errMsg{err: fmt.Errorf("failed to refresh deployment flake inputs before disk partitioning: %v\nOutput: %s", err, string(out))}
 			}
-			appendCrashLog(m.crashLogPath, "✅ First-party nix-home, nix-neovim and nix-hyprland inputs refreshed; third-party lock entries preserved.")
+			appendCrashLog(m.crashLogPath, "✅ First-party nix-home, nix-neovim and nix-hyprland lock revisions verified against GitHub HEAD; third-party lock entries preserved.")
 
 
 			hosts, err := discoverHosts(repoDir)

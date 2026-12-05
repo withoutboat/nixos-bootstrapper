@@ -67,11 +67,13 @@ Replace `N` with your USB disk number from `diskutil list` (for example, `disk2`
 
 The bootstrapper clones `nix-core` after connecting to Wi-Fi, lists its host directories automatically, and reuses that clone for installation. The `iso-installer` directory is excluded.
 
-After cloning the first-party repositories and selecting a host, the bootstrapper generates the hardware/runtime configuration from the running Live ISO. Before touching the target disk, it runs three Nix preflight checks against the exact local workspace and the same first-party input overrides used for installation:
+After cloning the first-party repositories and selecting a host, the bootstrapper generates hardware/kernel details with `nixos-generate-config --no-filesystems`, then adds the planned target layout explicitly: encrypted ext4 root at `/dev/mapper/cryptroot` and EFI at `/efi`. For an existing EFI partition its UUID is resolved before installation; for a newly created partition the stable GPT partlabel is used. The partitioner mounts EFI at `/mnt/efi` in both cases, matching the host profiles. This avoids accidentally capturing the Live ISO's mounted filesystems in the target configuration.
 
-1. `nix flake check --no-build --show-trace` — evaluates the flake without building its checks.
-2. `nix eval ...system.build.toplevel.drvPath` — evaluates the selected host's final system derivation.
-3. `nix build ...system.build.toplevel --no-link` — builds the complete system closure without installing it.
+Before touching the target disk, it runs three Nix preflight checks against the exact local workspace and the same first-party input overrides used for installation:
+
+1. `nix flake check --no-build --no-write-lock-file --show-trace` — evaluates the flake without building its checks.
+2. `nix eval ...system.build.toplevel.drvPath --no-write-lock-file` — evaluates the selected host's final system derivation.
+3. `nix build ...system.build.toplevel --no-link --no-write-lock-file` — builds the complete system closure without installing it.
 
 Only after all three checks pass does the bootstrapper provision the YubiKey slot, partition/format the target disk, persist the workspace, and run `nixos-install`. Third-party inputs remain pinned; the first-party repositories are supplied through local `--override-input` paths.
 

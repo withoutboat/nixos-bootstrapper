@@ -8,6 +8,34 @@ import (
 	"testing"
 )
 
+func TestAppendTargetFilesystemConfiguration(t *testing.T) {
+	hardware := `{ config, lib, pkgs, modulesPath, ... }:
+{
+  boot.kernelModules = [ "kvm-intel" ];
+}
+`
+
+	got, err := appendTargetFilesystemConfiguration(hardware, "/dev/disk/by-uuid/EFI-UUID")
+	if err != nil {
+		t.Fatalf("appendTargetFilesystemConfiguration returned error: %v", err)
+	}
+	for _, want := range []string{
+		`fileSystems."/" = {`,
+		`device = "/dev/mapper/cryptroot";`,
+		`fsType = "ext4";`,
+		`fileSystems."/efi" = {`,
+		`device = "/dev/disk/by-uuid/EFI-UUID";`,
+		`fsType = "vfat";`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected hardware config to contain %q, got:\\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, `fileSystems."/boot"`) {
+		t.Fatalf("expected target EFI mountpoint /efi, got:\\n%s", got)
+	}
+}
+
 func TestRenderRuntimeConfigurationIncludesRuntimeData(t *testing.T) {
 	spec := runtimeSpec{
 		username:   "alice",

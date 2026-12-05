@@ -61,7 +61,7 @@ func New(config Config, operations Operations, options orchestrator.Options) (*I
 		return nil, fmt.Errorf("installation: username must not be empty")
 	}
 
-	workflow, err := buildWorkflow(operations)
+	workflow, err := buildWorkflow(config, operations)
 	if err != nil {
 		return nil, err
 	}

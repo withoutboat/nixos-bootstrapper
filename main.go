@@ -24,7 +24,7 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 28 (Preserve and verify nix-core Git source)"
+var BuildDate = "version 29 (Evaluate the exact preflighted nix-core clone)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -912,13 +912,10 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if m.nixCoreDir == "" {
 				return errMsg{err: fmt.Errorf("nix-core repository is unavailable; host discovery must complete before deployment")}
 			}
-			if out, err := exec.Command("cp", "-a", m.nixCoreDir, nixCoreDir).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to copy discovered nix-core repository: %v\nOutput: %s", err, string(out))}
-			}
 			if out, err := exec.Command("git", "clone", "https://github.com/withoutboat/nix-home.git", nixHomeDir).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to clone nix-home: %v\nOutput: %s", err, string(out))}
 			}
-			hostPaths, err := ensureHostPaths(nixCoreDir, m.hosts[m.selectedHost])
+			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
@@ -929,7 +926,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to copy runtime config: %v\nOutput: %s", err, string(out))}
 			}
 
-			hostBuildPaths, err := buildHostPaths(nixCoreDir, m.hosts[m.selectedHost])
+			hostBuildPaths, err := buildHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
 			}
@@ -980,10 +977,13 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				}
 			}
 
-			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", nixCoreDir, strings.TrimSpace(string(commit))))
+			if out, err := exec.Command("cp", "-a", m.nixCoreDir, nixCoreDir).CombinedOutput(); err != nil {
+				return errMsg{err: fmt.Errorf("failed to persist deployment nix-core repository: %v\nOutput: %s", err, string(out))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("📌 Deployment flake source: %s (commit %s)", m.nixCoreDir, strings.TrimSpace(string(commit))))
 			_ = exec.Command("sync").Run()
 			buildDir := ""
-			flakeRef := fmt.Sprintf("git+file://%s", nixCoreDir)
+			flakeRef := fmt.Sprintf("git+file://%s", m.nixCoreDir)
 			targetFlake := fmt.Sprintf("%s#%s", flakeRef, m.hosts[m.selectedHost])
 
 			appendCrashLog(m.crashLogPath, "🔎 Evaluating selected NixOS host configuration before nixos-install...")
@@ -996,7 +996,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				diagnosticOut, diagnosticErr := diagnosticCmd.CombinedOutput()
 				return errMsg{err: fmt.Errorf(
 					"selected host configuration evaluation failed before nixos-install: %v\nOutput: %s\nFlake output diagnostic (error: %v): %s\nDeployment repository retained at %s",
-					err, string(out), diagnosticErr, string(diagnosticOut), nixCoreDir,
+					err, string(out), diagnosticErr, string(diagnosticOut), m.nixCoreDir,
 				)}
 			}
 			appendCrashLog(m.crashLogPath, "✅ Selected host configuration evaluated successfully.")

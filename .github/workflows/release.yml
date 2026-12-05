@@ -77,7 +77,7 @@ jobs:
           mkdir -p dist
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
             -trimpath \
-            -ldflags="-s -w" \
+            -ldflags="-s -w -X main.Version=${{ steps.version.outputs.version }}" \
             -o dist/nixos-bootstrapper .
 
       - name: Package release assets

@@ -5,8 +5,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +21,8 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var BuildDate = "version 35 (Fast selected-host preflight and encrypted-root enforcement)"
+var Version = "dev"
+var BuildDate = "version 36 (Mandatory verified startup self-update)"
 
 var (
 	titleStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#00F5D4")).Bold(true).MarginLeft(2)
@@ -605,36 +604,12 @@ func (m model) View() string {
 func checkMsgChannel(ch chan tea.Msg) tea.Cmd { return func() tea.Msg { return <-ch } }
 
 func selfUpdateAndRestartCmd() tea.Cmd {
-	return func() tea.Msg {
-		downloadURL := "https://github.com/withoutboat/nixos-bootstrapper/releases/latest/download/nixos-bootstrapper-linux-amd64.tar.gz"
-		tarPath := "/tmp/bootstrapper.tar.gz"
-		extractedBinPath := "/tmp/nixos-bootstrapper"
-		resp, err := http.Get(downloadURL)
-		if err != nil {
-			return errMsg{err: fmt.Errorf("network fault updating from GitHub: %v", err)}
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return errMsg{err: fmt.Errorf("GitHub validation error (status %d)", resp.StatusCode)}
-		}
-		out, err := os.Create(tarPath)
-		if err != nil {
-			return errMsg{err: fmt.Errorf("failed creating RAM storage for binary: %v", err)}
-		}
-		if _, err = io.Copy(out, resp.Body); err != nil {
-			out.Close()
-			return errMsg{err: fmt.Errorf("failed pipeline extraction to /tmp: %v", err)}
-		}
-		out.Close()
-		if outLog, err := exec.Command("tar", "-xzf", tarPath, "-C", "/tmp").CombinedOutput(); err != nil {
-			return errMsg{err: fmt.Errorf("failed extraction workflow: %v\nLog: %s", err, string(outLog))}
-		}
-		_ = os.Remove(tarPath)
-		if err := os.Chmod(extractedBinPath, 0755); err != nil {
-			return errMsg{err: fmt.Errorf("chmod execution denial: %v", err)}
-		}
-		return triggerRestartMsg{binaryPath: extractedBinPath}
-	}
+ return func() tea.Msg {
+  binaryPath, _, updated, err := downloadLatestReleaseBinary(true)
+  if err != nil { return errMsg{err: fmt.Errorf("failed to update from latest GitHub release: %w", err)} }
+  if !updated { return errMsg{err: fmt.Errorf("latest release is already running")} }
+  return triggerRestartMsg{binaryPath: binaryPath}
+ }
 }
 
 func containsString(values []string, target string) bool {
@@ -1528,6 +1503,22 @@ func main() {
 		return
 	}
 
+	// The Live ISO may carry an old executable on its BOOTSTRAP partition.
+	// Do not expose installer controls until the latest stable release is verified.
+	updatedBinary, updated, updateErr := ensureLatestBootstrapper()
+	if updateErr != nil {
+		fmt.Fprintf(os.Stderr, "[FATAL] Mandatory bootstrapper self-update failed: %v\n", updateErr)
+		os.Exit(1)
+	}
+	if updated {
+		updatedBinary = persistUpdatedBootstrapper(updatedBinary)
+		if err := syscall.Exec(updatedBinary, os.Args, os.Environ()); err != nil {
+			fmt.Fprintf(os.Stderr, "[FATAL] Could not restart with updated bootstrapper: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(1)
+	}
+
 	restoredState, err := consumeHotReloadStateFromEnv()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to restore hot-reload state: %v\n", err)
@@ -1556,7 +1547,7 @@ func main() {
 		if statePath != "" {
 			env = append(env, hotReloadStateEnv+"="+statePath)
 		}
-		err = syscall.Exec(m.newBinaryPath, os.Args, env)
+		err = syscall.Exec(persistUpdatedBootstrapper(m.newBinaryPath), os.Args, env)
 		if err != nil {
 			if statePath != "" {
 				_ = os.Remove(statePath)

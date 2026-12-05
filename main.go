@@ -939,7 +939,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			// Keep the original clone's Git metadata and history. Reinitializing a
 			// synthetic repository here can silently change the flake source Nix sees.
 			gitDir := func(args ...string) *exec.Cmd {
-				return exec.Command("git", append([]string{"-C", nixCoreDir}, args...)...)
+				return exec.Command("git", append([]string{"-C", m.nixCoreDir}, args...)...)
 			}
 			for _, args := range [][]string{
 				{"config", "user.name", "bootstrapper"},

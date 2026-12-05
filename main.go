@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,11 +108,13 @@ type installStartedMsg struct{ ch chan tea.Msg }
 type yubiEnrollRequestMsg struct {
 	cmd      *exec.Cmd
 	passFile string
-	homeDir  string
+	device   string
 }
 type yubiEnrollFinishedMsg struct {
-	err      error
-	homeDir  string
+	err error
+}
+type installCompletedMsg struct {
+	homeDir string
 }
 type triggerRestartMsg struct{ binaryPath string }
 type uploadFinishedMsg struct {
@@ -430,16 +433,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case yubiEnrollRequestMsg:
 			return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
 				_ = os.Remove(msg.passFile)
-				return yubiEnrollFinishedMsg{
-					err: err, homeDir: msg.homeDir,
+				if err == nil {
+					err = verifyLUKSFIDO2Token(msg.device)
 				}
+				return yubiEnrollFinishedMsg{err: err}
 			})
 		case yubiEnrollFinishedMsg:
 			if msg.err != nil {
-				return m.beginCrashUpload(fmt.Errorf("failed to enroll YubiKey for LUKS unlock: %w", msg.err))
+				return m.beginCrashUpload(fmt.Errorf("failed to enroll and verify YubiKey FIDO2 credential for LUKS unlock: %w", msg.err))
 			}
-			appendCrashLog(m.crashLogPath, "✅ YubiKey enrolled to LUKS successfully.")
-			m.addLog("✅ YubiKey enrolled to LUKS successfully.")
+			appendCrashLog(m.crashLogPath, "✅ LUKS2 metadata contains a systemd-fido2 token; PIN and user-presence requirements were requested.")
+			m.addLog("✅ YubiKey FIDO2 credential enrolled and verified in LUKS2 metadata.")
+			return m, func() tea.Msg { return stepCompleteMsg(6) }
+		case installCompletedMsg:
 			m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
 			return m, m.finishInstallCmd(msg.homeDir)
 		case hostsLoadedMsg:
@@ -789,7 +795,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					return errMsg{err: fmt.Errorf("failed to format boot partition (fat32): %v\nOutput: %s", err, string(out))}
 				}
 			}
-			if out, err := exec.Command("sgdisk", "-n", rootPartNum+":0:0", "-t", rootPartNum+":8300", "-c", rootPartNum+":disk-main-luks-setup", disk).CombinedOutput(); err != nil {
+			if out, err := exec.Command("sgdisk", "-n", rootPartNum+":0:0", "-t", rootPartNum+":8300", "-c", rootPartNum+":disk-main-luks", disk).CombinedOutput(); err != nil {
 				return errMsg{err: fmt.Errorf("failed to create root partition: %v\nOutput: %s", err, string(out))}
 			}
 			exec.Command("partprobe", disk).Run()
@@ -833,11 +839,17 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					return errMsg{err: fmt.Errorf("failed to mount existing efi to /mnt/efi: %v\nOutput: %s", err, string(out))}
 				}
 			}
-			if out, err := exec.Command("sgdisk", "-c", rootPartNum+":disk-main-luks", disk).CombinedOutput(); err != nil {
-				return errMsg{err: fmt.Errorf("failed to set final partlabel: %v\nOutput: %s", err, string(out))}
-			}
 			exec.Command("partprobe", disk).Run()
-			return stepCompleteMsg(stepIdx)
+
+			// Enroll the YubiKey immediately after the LUKS2 container is created
+			// and before nixos-install. Keep the existing passphrase as a recovery key.
+			passFile, err := createLUKSUnlockKeyFile(m.masterPhrase)
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to prepare temporary LUKS unlock key: %w", err)}
+			}
+			enrollCmd := exec.Command("systemd-cryptenroll", fido2EnrollmentArgs(rootPart, passFile)...)
+			appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey FIDO2 credential into LUKS2 metadata; PIN and physical presence are required.")
+			return yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFile, device: rootPart}
 		case 1:
 			cmd := exec.Command("ykman", "list")
 			out, err := cmd.CombinedOutput()
@@ -1019,38 +1031,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 					return
 				}
 
-				// Wait until nixos-install has finished before taking over the terminal.
-				// Bubble Tea will suspend itself while systemd-cryptenroll asks for the
-				// YubiKey PIN, then restore the same terminal and continue the TUI.
-				passFile, err := os.CreateTemp("/tmp", "luks-unlock-*")
-				if err != nil {
-					ch <- errMsg{err: fmt.Errorf("failed to create temporary LUKS unlock key file: %w", err)}
-					return
-				}
-				if err := passFile.Chmod(0600); err != nil {
-					name := passFile.Name()
-					_ = passFile.Close()
-					_ = os.Remove(name)
-					ch <- errMsg{err: fmt.Errorf("failed to secure temporary LUKS unlock key file: %w", err)}
-					return
-				}
-				if _, err := passFile.WriteString(m.masterPhrase); err != nil {
-					name := passFile.Name()
-					_ = passFile.Close()
-					_ = os.Remove(name)
-					ch <- errMsg{err: fmt.Errorf("failed to write temporary LUKS unlock key file: %w", err)}
-					return
-				}
-				passFileName := passFile.Name()
-				if err := passFile.Close(); err != nil {
-					_ = os.Remove(passFileName)
-					ch <- errMsg{err: fmt.Errorf("failed to close temporary LUKS unlock key file: %w", err)}
-					return
-				}
-
-				appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey to LUKS slot (FIDO2)...")
-				enrollCmd := exec.Command("systemd-cryptenroll", "--fido2-device=auto", "--fido2-with-user-presence=yes", "--unlock-key-file="+passFileName, "/dev/disk/by-partlabel/disk-main-luks")
-				ch <- yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFileName, homeDir: homeDir}
+				ch <- installCompletedMsg{homeDir: homeDir}
 			}(msgChan, userHomeDir)
 			return installStartedMsg{ch: msgChan}
 		}
@@ -1093,6 +1074,75 @@ func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 		}
 		return stepCompleteMsg(7)
 	}
+}
+
+func createLUKSUnlockKeyFile(passphrase string) (string, error) {
+	file, err := os.CreateTemp("/tmp", "luks-unlock-*")
+	if err != nil {
+		return "", err
+	}
+	path := file.Name()
+	cleanup := func() {
+		_ = file.Close()
+		_ = os.Remove(path)
+	}
+	if err := file.Chmod(0600); err != nil {
+		cleanup()
+		return "", fmt.Errorf("secure temporary key file: %w", err)
+	}
+	if _, err := file.WriteString(passphrase); err != nil {
+		cleanup()
+		return "", fmt.Errorf("write temporary key file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close temporary key file: %w", err)
+	}
+	return path, nil
+}
+
+func fido2EnrollmentArgs(device, keyFile string) []string {
+	return []string{
+		"--fido2-device=auto",
+		"--fido2-with-client-pin=yes",
+		"--fido2-with-user-presence=yes",
+		"--unlock-key-file=" + keyFile,
+		device,
+	}
+}
+
+func verifyLUKSFIDO2Token(device string) error {
+	output, err := exec.Command("cryptsetup", "luksDump", "--dump-json-metadata", device).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("read LUKS2 JSON metadata from %s: %w (output: %s)", device, err, strings.TrimSpace(string(output)))
+	}
+	if err := requireSystemdFIDO2Token(output); err != nil {
+		return fmt.Errorf("FIDO2 enrollment verification failed for %s: %w", device, err)
+	}
+	return nil
+}
+
+func requireSystemdFIDO2Token(metadata []byte) error {
+	var header struct {
+		Tokens map[string]struct {
+			Type                    string `json:"type"`
+			FIDO2ClientPINRequired  bool   `json:"fido2-clientPin-required"`
+			FIDO2UserPresenceRequired bool `json:"fido2-up-required"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(metadata, &header); err != nil {
+		return fmt.Errorf("parse LUKS2 JSON metadata: %w", err)
+	}
+	for _, token := range header.Tokens {
+		if token.Type != "systemd-fido2" {
+			continue
+		}
+		if !token.FIDO2ClientPINRequired || !token.FIDO2UserPresenceRequired {
+			return fmt.Errorf("systemd-fido2 token does not enforce both client PIN and user presence (clientPin-required=%t, up-required=%t)", token.FIDO2ClientPINRequired, token.FIDO2UserPresenceRequired)
+		}
+		return nil
+	}
+	return fmt.Errorf("LUKS2 metadata contains no systemd-fido2 token")
 }
 
 func validateMasterPassphrase(passphrase string) error {

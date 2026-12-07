@@ -10,21 +10,24 @@ import (
 	"strings"
 )
 
-const initWiFiNetworkName = "InitNetwork"
+const (
+	initWiFiSSIDKey     = "InitNetwork_ssid"
+	initWiFiPasswordKey = "InitNetwork_password"
+)
 
-type wifiSecretNetwork struct {
+type legacyWiFiNetwork struct {
 	Name     string `json:"name"`
 	SSID     string `json:"ssid"`
-	Password string `json:"password,omitempty"`
-	Priority int    `json:"priority"`
+	Password string `json:"password"`
 }
 
-type wifiSecretDocument struct {
-	Networks []wifiSecretNetwork `json:"networks"`
+type legacyWiFiDocument struct {
+	Networks []legacyWiFiNetwork `json:"networks"`
 }
 
-// mergeWiFiSecret updates only InitNetwork and preserves every other saved
-// network. The JSON representation is valid YAML and is accepted by SOPS.
+// mergeWiFiSecret updates the flat InitNetwork keys and preserves all other
+// top-level network credentials. It also migrates the previous networks-list
+// format so existing encrypted secrets remain usable.
 func mergeWiFiSecret(existing []byte, ssid, password string) ([]byte, error) {
 	if strings.TrimSpace(ssid) == "" {
 		return nil, fmt.Errorf("Wi-Fi SSID cannot be empty")
@@ -33,33 +36,39 @@ func mergeWiFiSecret(existing []byte, ssid, password string) ([]byte, error) {
 		return nil, fmt.Errorf("Wi-Fi credentials must not contain line breaks")
 	}
 
-	document := wifiSecretDocument{Networks: []wifiSecretNetwork{}}
+	document := map[string]string{}
 	if len(bytes.TrimSpace(existing)) != 0 {
-		if err := json.Unmarshal(existing, &document); err != nil {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(existing, &raw); err != nil {
 			return nil, fmt.Errorf("parse decrypted Wi-Fi secret: %w", err)
 		}
-	}
-	if document.Networks == nil {
-		document.Networks = []wifiSecretNetwork{}
-	}
 
-	updated := wifiSecretNetwork{
-		Name:     initWiFiNetworkName,
-		SSID:     ssid,
-		Password: password,
-		Priority: 100,
-	}
-	found := false
-	for i := range document.Networks {
-		if document.Networks[i].Name == initWiFiNetworkName {
-			document.Networks[i] = updated
-			found = true
-			break
+		if legacyNetworks, ok := raw["networks"]; ok {
+			var legacy legacyWiFiDocument
+			if err := json.Unmarshal(legacyNetworks, &legacy.Networks); err != nil {
+				return nil, fmt.Errorf("parse legacy Wi-Fi networks: %w", err)
+			}
+			for _, network := range legacy.Networks {
+				if network.Name == "" {
+					return nil, fmt.Errorf("legacy Wi-Fi network has an empty name")
+				}
+				document[network.Name+"_ssid"] = network.SSID
+				document[network.Name+"_password"] = network.Password
+			}
+			delete(raw, "networks")
+		}
+
+		for key, value := range raw {
+			var text string
+			if err := json.Unmarshal(value, &text); err != nil {
+				return nil, fmt.Errorf("Wi-Fi secret field %q must be a string", key)
+			}
+			document[key] = text
 		}
 	}
-	if !found {
-		document.Networks = append(document.Networks, updated)
-	}
+
+	document[initWiFiSSIDKey] = ssid
+	document[initWiFiPasswordKey] = password
 
 	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {

@@ -11,26 +11,22 @@ func TestMergeWiFiSecretCreatesInitNetwork(t *testing.T) {
 		t.Fatalf("mergeWiFiSecret returned error: %v", err)
 	}
 
-	var document wifiSecretDocument
+	var document map[string]string
 	if err := json.Unmarshal(got, &document); err != nil {
 		t.Fatalf("decode generated Wi-Fi YAML/JSON: %v", err)
 	}
-	if len(document.Networks) != 1 {
-		t.Fatalf("expected one network, got %d", len(document.Networks))
-	}
-	network := document.Networks[0]
-	if network.Name != initWiFiNetworkName || network.SSID != "Home Wi-Fi" ||
-		network.Password != "correct horse battery staple" || network.Priority != 100 {
-		t.Fatalf("unexpected InitNetwork: %#v", network)
+	if document[initWiFiSSIDKey] != "Home Wi-Fi" ||
+		document[initWiFiPasswordKey] != "correct horse battery staple" {
+		t.Fatalf("unexpected InitNetwork credentials: %#v", document)
 	}
 }
 
 func TestMergeWiFiSecretUpdatesInitNetworkAndPreservesOthers(t *testing.T) {
 	existing := []byte(`{
-		"networks": [
-			{"name":"InitNetwork","ssid":"Old Wi-Fi","password":"old-password","priority":100},
-			{"name":"Office","ssid":"Office Wi-Fi","password":"office-password","priority":50}
-		]
+		"InitNetwork_ssid": "Old Wi-Fi",
+		"InitNetwork_password": "old-password",
+		"Office_ssid": "Office Wi-Fi",
+		"Office_password": "office-password"
 	}`)
 
 	got, err := mergeWiFiSecret(existing, "New Wi-Fi", "new-password")
@@ -38,18 +34,15 @@ func TestMergeWiFiSecretUpdatesInitNetworkAndPreservesOthers(t *testing.T) {
 		t.Fatalf("mergeWiFiSecret returned error: %v", err)
 	}
 
-	var document wifiSecretDocument
+	var document map[string]string
 	if err := json.Unmarshal(got, &document); err != nil {
 		t.Fatalf("decode merged Wi-Fi YAML/JSON: %v", err)
 	}
-	if len(document.Networks) != 2 {
-		t.Fatalf("expected two networks, got %d", len(document.Networks))
+	if document[initWiFiSSIDKey] != "New Wi-Fi" || document[initWiFiPasswordKey] != "new-password" {
+		t.Fatalf("InitNetwork was not updated: %#v", document)
 	}
-	if document.Networks[0].SSID != "New Wi-Fi" || document.Networks[0].Password != "new-password" {
-		t.Fatalf("InitNetwork was not updated: %#v", document.Networks[0])
-	}
-	if document.Networks[1].Name != "Office" || document.Networks[1].SSID != "Office Wi-Fi" {
-		t.Fatalf("existing network was not preserved: %#v", document.Networks[1])
+	if document["Office_ssid"] != "Office Wi-Fi" || document["Office_password"] != "office-password" {
+		t.Fatalf("existing network was not preserved: %#v", document)
 	}
 }
 

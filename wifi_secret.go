@@ -90,8 +90,13 @@ func writeWiFiSecret(repoDir, ssid, password string) error {
 
 	var existing []byte
 	if _, err := os.Stat(secretPath); err == nil {
+		identityPath := filepath.Join(secretsDir, "yubikey-identity.txt")
+		if _, err := os.Stat(identityPath); err != nil {
+			return fmt.Errorf("nix-core YubiKey age identity is unavailable: %w", err)
+		}
 		command := exec.Command("sops", "--decrypt", "--output-type", "json", secretPath)
 		command.Dir = repoDir
+		command.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE="+identityPath)
 		decrypted, decryptErr := command.Output()
 		if decryptErr != nil {
 			return fmt.Errorf("decrypt existing Wi-Fi secret (check YubiKey and SOPS recipients): %w", decryptErr)

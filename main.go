@@ -497,8 +497,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m model) View() string {
 	var s strings.Builder
 	if m.state == stateFailed {
-		s.WriteString("\n" + titleStyle.Render(fmt.Sprintf("NixOS Bootstrapper (%s)", BuildDate)) + "\n\n")
-		s.WriteString(errorStyle.Render("❌ DEPLOYMENT CRASHED!") + "\n\n")
+		s.WriteString("\n" + titleStyle.Render(fmt.Sprintf("NixOS Bootstrapper (%s)", BuildDate)) + "\n\n")		s.WriteString(errorStyle.Render("❌ DEPLOYMENT CRASHED!") + "\n\n")
 		s.WriteString(fmt.Sprintf("Reason:\n%v\n\n", errorStyle.Render(m.err.Error())))
 		s.WriteString("───────────────────────────────────────────────────────────\n")
 		s.WriteString("Actions Available:\n")
@@ -997,8 +996,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			cmd := exec.Command("nixos-install",
 				"--root", "/mnt",
 				"--flake", targetFlake,
-				"--override-input", "nix-home", "path:/root/nix/nix-home",
-				"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
+				"--override-input", "nix-home", "path:/root/nix/nix-home",				"--override-input", "nix-home/nix-neovim", "path:/root/nix/nix-neovim",
 				"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
 				"--no-root-passwd")
 			cmd.Dir = m.nixCoreDir
@@ -1041,7 +1039,14 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 
 func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 	return func() tea.Msg {
-		out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
+		if m.selectedHost < 0 || m.selectedHost >= len(m.hosts) {
+			return errMsg{err: fmt.Errorf("cannot generate u2f mapping: no valid host is selected")}
+		}
+		args, err := u2fRegistrationArgs(m.username, m.hosts[m.selectedHost])
+		if err != nil {
+			return errMsg{err: fmt.Errorf("cannot generate u2f mapping: %w", err)}
+		}
+		out, err := exec.Command("pamu2fcfg", args...).CombinedOutput()
 		trimmedOut := bytes.TrimSpace(out)
 		switch {
 		case err != nil:
@@ -1279,6 +1284,18 @@ func validateHostName(host string) error {
 		return fmt.Errorf("invalid host name %q", host)
 	}
 	return nil
+}
+
+func u2fRegistrationArgs(username, hostname string) ([]string, error) {
+	if strings.TrimSpace(username) == "" {
+		return nil, fmt.Errorf("username cannot be empty")
+	}
+	if err := validateHostName(hostname); err != nil {
+		return nil, err
+	}
+
+	origin := "pam://" + hostname
+	return []string{"-u", username, "-o", origin, "-i", origin}, nil
 }
 
 func discoverHosts(repoDir string) ([]string, error) {
@@ -1598,10 +1615,3 @@ func getBusIDs() (string, string) {
 			if strings.Contains(l, "nvidia") {
 				nvidiaID = formatted
 			} else if strings.Contains(l, "intel") {
-				intelID = formatted
-			}
-		}
-	}
-	return intelID, nvidiaID
-}
-func parseInt(s string) int64 { val, _ := strconv.ParseInt(s, 16, 64); return val }

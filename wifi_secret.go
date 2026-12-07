@@ -69,8 +69,8 @@ func mergeWiFiSecret(existing []byte, ssid, password string) ([]byte, error) {
 }
 
 // writeWiFiSecret creates or updates secrets/wifi.yaml and encrypts it with
-// the recipients declared by nix-core/.sops.yaml. Plaintext exists only in a
-// mode-0600 temporary file and is removed before this function returns.
+// the recipients declared by nix-core/.sops.yaml. Plaintext is passed to
+// SOPS through stdin and is never written to the repository or a temporary file.
 func writeWiFiSecret(repoDir, ssid, password string) error {
 	if strings.TrimSpace(repoDir) == "" {
 		return fmt.Errorf("nix-core repository directory is empty")
@@ -106,30 +106,18 @@ func writeWiFiSecret(repoDir, ssid, password string) error {
 		return err
 	}
 
-	input, err := os.CreateTemp(secretsDir, ".wifi-*.yaml")
-	if err != nil {
-		return fmt.Errorf("create temporary Wi-Fi YAML: %w", err)
-	}
-	inputPath := input.Name()
-	defer os.Remove(inputPath)
-	if err := input.Chmod(0600); err != nil {
-		input.Close()
-		return fmt.Errorf("secure temporary Wi-Fi YAML: %w", err)
-	}
-	if _, err := input.Write(plaintext); err != nil {
-		input.Close()
-		return fmt.Errorf("write temporary Wi-Fi YAML: %w", err)
-	}
-	if err := input.Sync(); err != nil {
-		input.Close()
-		return fmt.Errorf("sync temporary Wi-Fi YAML: %w", err)
-	}
-	if err := input.Close(); err != nil {
-		return fmt.Errorf("close temporary Wi-Fi YAML: %w", err)
-	}
-
-	encrypt := exec.Command("sops", "--encrypt", "--output-type", "yaml", inputPath)
+	// Feed plaintext through stdin so a crash cannot leave an unencrypted
+	// YAML file inside the repository where git add -A could stage it.
+	encrypt := exec.Command(
+		"sops",
+		"--encrypt",
+		"--filename-override", filepath.ToSlash(filepath.Join("secrets", "wifi.yaml")),
+		"--input-type", "yaml",
+		"--output-type", "yaml",
+		"/dev/stdin",
+	)
 	encrypt.Dir = repoDir
+	encrypt.Stdin = bytes.NewReader(plaintext)
 	ciphertext, err := encrypt.Output()
 	if err != nil {
 		return fmt.Errorf("encrypt Wi-Fi secret using nix-core SOPS recipients: %w", err)

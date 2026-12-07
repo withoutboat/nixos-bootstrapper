@@ -61,8 +61,6 @@ type runtimeSpec struct {
 	cpu        string
 	gpu        string
 	nvidiaOpen bool
-	wifiSSID   string
-	wifiPass   string
 }
 
 type model struct {
@@ -700,7 +698,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 		}()
 		switch stepIdx {
 		case 0:
-			requiredTools := []string{"ykman", "pamu2fcfg", "systemd-cryptenroll", "git"}
+			requiredTools := []string{"ykman", "pamu2fcfg", "systemd-cryptenroll", "git", "sops", "age-plugin-yubikey"}
 			for _, requiredTool := range requiredTools {
 				if _, err := exec.LookPath(requiredTool); err != nil {
 					return errMsg{err: fmt.Errorf("required installer tool missing or inaccessible: %s (%v)", requiredTool, err)}
@@ -893,6 +891,9 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err != nil {
 				return errMsg{err: err}
 			}
+			if err := writeWiFiSecret(m.nixCoreDir, m.wifiSSID, m.wifiPass); err != nil {
+				return errMsg{err: fmt.Errorf("failed to create encrypted Wi-Fi secret: %w", err)}
+			}
 			out, err := exec.Command("nixos-generate-config", "--no-filesystems", "--show-hardware-config").CombinedOutput()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("hardware topology inspection failed: %v\nOutput: %s", err, string(out))}
@@ -922,8 +923,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				cpu:        cpuProfile,
 				gpu:        gpuProfile,
 				nvidiaOpen: nvidiaOpen,
-				wifiSSID:   m.wifiSSID,
-				wifiPass:   m.wifiPass,
 			}, intelID, nvidiaID)
 			if err := os.WriteFile(hostPaths.Configuration, []byte(runtimeConfig), 0644); err != nil {
 				return errMsg{err: fmt.Errorf("failed writing host configuration %s: %w", hostPaths.Configuration, err)}
@@ -1443,8 +1442,6 @@ func renderRuntimeConfiguration(spec runtimeSpec, intelID, nvidiaID string) stri
     cpu = %s;
     gpu = %s;
     nvidiaOpen = %t;
-    wifiSSID = %s;
-    wifiPass = %s;
     intelBusId = %s;
     nvidiaBusId = %s;
   };
@@ -1454,8 +1451,6 @@ func renderRuntimeConfiguration(spec runtimeSpec, intelID, nvidiaID string) stri
 		nixStringLiteral(spec.cpu),
 		nixStringLiteral(spec.gpu),
 		spec.nvidiaOpen,
-		nixStringLiteral(spec.wifiSSID),
-		nixStringLiteral(spec.wifiPass),
 		nixStringLiteral(intelID),
 		nixStringLiteral(nvidiaID),
 	)

@@ -10,62 +10,36 @@ import (
 	"strings"
 )
 
-const initWiFiNetworkName = "InitNetwork"
+const (
+	initWiFiSSIDKey     = "InitNetwork_ssid"
+	initWiFiPasswordKey = "InitNetwork_password"
+)
 
-type wifiSecretNetwork struct {
-	Name     string `json:"name"`
-	SSID     string `json:"ssid"`
-	Password string `json:"password,omitempty"`
-	Priority int    `json:"priority"`
-}
-
-type wifiSecretDocument struct {
-	Networks []wifiSecretNetwork `json:"networks"`
-}
-
-// mergeWiFiSecret updates only InitNetwork and preserves every other saved
-// network. The JSON representation is valid YAML and is accepted by SOPS.
+// mergeWiFiSecret updates the flat InitNetwork keys and preserves all other
+// top-level network credentials. The JSON representation is valid YAML.
 func mergeWiFiSecret(existing []byte, ssid, password string) ([]byte, error) {
 	if strings.TrimSpace(ssid) == "" {
 		return nil, fmt.Errorf("Wi-Fi SSID cannot be empty")
 	}
-	if strings.ContainsAny(ssid+password, "\r\n") {
+	if strings.ContainsAny(ssid+password, "\\r\\n") {
 		return nil, fmt.Errorf("Wi-Fi credentials must not contain line breaks")
 	}
 
-	document := wifiSecretDocument{Networks: []wifiSecretNetwork{}}
+	document := map[string]string{}
 	if len(bytes.TrimSpace(existing)) != 0 {
 		if err := json.Unmarshal(existing, &document); err != nil {
 			return nil, fmt.Errorf("parse decrypted Wi-Fi secret: %w", err)
 		}
 	}
-	if document.Networks == nil {
-		document.Networks = []wifiSecretNetwork{}
-	}
 
-	updated := wifiSecretNetwork{
-		Name:     initWiFiNetworkName,
-		SSID:     ssid,
-		Password: password,
-		Priority: 100,
-	}
-	found := false
-	for i := range document.Networks {
-		if document.Networks[i].Name == initWiFiNetworkName {
-			document.Networks[i] = updated
-			found = true
-			break
-		}
-	}
-	if !found {
-		document.Networks = append(document.Networks, updated)
-	}
+	document[initWiFiSSIDKey] = ssid
+	document[initWiFiPasswordKey] = password
 
 	encoded, err := json.MarshalIndent(document, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("serialize Wi-Fi secret: %w", err)
 	}
-	return append(encoded, '\n'), nil
+	return append(encoded, '\\n'), nil
 }
 
 // writeWiFiSecret creates or updates secrets/wifi.yaml and encrypts it with

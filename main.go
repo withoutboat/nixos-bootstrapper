@@ -385,7 +385,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.textInput.EchoMode = textinput.EchoNormal
 				} else {
 					m.textInput.Placeholder = fmt.Sprintf("Enter Wi-Fi Password for '%s'...", m.wifiSSID)
-					m.textInput.EchoMode = textinput.EchoNormal
+					m.textInput.EchoMode = textinput.EchoPassword
 				}
 				m.textInput.Focus()
 				return m, nil
@@ -403,7 +403,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.wifiSSID = strings.TrimSpace(m.textInput.Value())
 					m.textInput.Reset()
 					m.textInput.Placeholder = fmt.Sprintf("Enter Wi-Fi Password for '%s'...", m.wifiSSID)
-					m.textInput.EchoMode = textinput.EchoNormal
+					m.textInput.EchoMode = textinput.EchoPassword
 					return m, nil
 				}
 				m.wifiPass = m.textInput.Value()

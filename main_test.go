@@ -64,34 +64,32 @@ func TestAppendTargetFilesystemConfiguration(t *testing.T) {
 	}
 }
 
-func TestRenderRuntimeConfigurationIncludesRuntimeData(t *testing.T) {
+func TestRenderRuntimeConfigurationIncludesRuntimeDataWithoutSecrets(t *testing.T) {
 	spec := runtimeSpec{
 		username:   "alice",
 		cpu:        "intel",
 		gpu:        "nvidia",
 		nvidiaOpen: true,
-		wifiSSID:   `Cafe "WiFi"`,
-		wifiPass:   `pa\ss${word}`,
 	}
 
 	got := renderRuntimeConfiguration(spec, "PCI:0:2:0", "PCI:1:0:0")
 
 	for _, want := range []string{
-		`wifiSSID = "Cafe \"WiFi\""`,
-		`wifiPass = "pa\\ss\${word}"`,
-		`username = "alice"`,
-		`cpu = "intel"`,
-		`gpu = "nvidia"`,
-		`nvidiaOpen = true`,
-		`intelBusId = "PCI:0:2:0"`,
-		`nvidiaBusId = "PCI:1:0:0"`,
+		`username = "alice"` ,
+		`cpu = "intel"` ,
+		`gpu = "nvidia"` ,
+		`nvidiaOpen = true` ,
+		`intelBusId = "PCI:0:2:0"` ,
+		`nvidiaBusId = "PCI:1:0:0"` ,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected injected config to contain %q, got:\n%s", want, got)
 		}
 	}
+	if strings.Contains(got, "wifiSSID") || strings.Contains(got, "wifiPass") {
+		t.Fatalf("Wi-Fi credentials must not be written to runtime Nix configuration: %s", got)
+	}
 }
-
 func TestRenderRuntimeConfigurationDoesNotMutateHardwareContent(t *testing.T) {
 	hardware := "{\n  fileSystems.\"/\" = { };\n}\n"
 	rendered := renderRuntimeConfiguration(runtimeSpec{username: "alice"}, "PCI:0:2:0", "PCI:1:0:0")

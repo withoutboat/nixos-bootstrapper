@@ -108,6 +108,8 @@ func writeWiFiSecret(repoDir, ssid, password string) error {
 
 	// Feed plaintext through stdin so a crash cannot leave an unencrypted
 	// YAML file inside the repository where git add -A could stage it.
+	// JSON emitted by mergeWiFiSecret is valid YAML; explicit input/output
+	// types keep SOPS independent of the /dev/stdin filename.
 	encrypt := exec.Command(
 		"sops",
 		"--encrypt",

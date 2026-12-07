@@ -32,7 +32,7 @@ func mergeWiFiSecret(existing []byte, ssid, password string) ([]byte, error) {
 	if strings.TrimSpace(ssid) == "" {
 		return nil, fmt.Errorf("Wi-Fi SSID cannot be empty")
 	}
-	if strings.ContainsAny(ssid+password, "\\r\\n") {
+	if strings.ContainsAny(ssid+password, "\r\n") {
 		return nil, fmt.Errorf("Wi-Fi credentials must not contain line breaks")
 	}
 
@@ -74,7 +74,7 @@ func mergeWiFiSecret(existing []byte, ssid, password string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("serialize Wi-Fi secret: %w", err)
 	}
-	return append(encoded, '\\n'), nil
+	return append(encoded, '\n'), nil
 }
 
 // writeWiFiSecret creates or updates secrets/wifi.yaml and encrypts it with

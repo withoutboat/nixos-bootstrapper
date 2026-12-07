@@ -1041,7 +1041,14 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 
 func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 	return func() tea.Msg {
-		out, err := exec.Command("pamu2fcfg", "-u", m.username).CombinedOutput()
+		if m.selectedHost < 0 || m.selectedHost >= len(m.hosts) {
+			return errMsg{err: fmt.Errorf("cannot generate u2f mapping: no valid host is selected")}
+		}
+		args, err := u2fRegistrationArgs(m.username, m.hosts[m.selectedHost])
+		if err != nil {
+			return errMsg{err: fmt.Errorf("cannot generate u2f mapping: %w", err)}
+		}
+		out, err := exec.Command("pamu2fcfg", args...).CombinedOutput()
 		trimmedOut := bytes.TrimSpace(out)
 		switch {
 		case err != nil:
@@ -1279,6 +1286,18 @@ func validateHostName(host string) error {
 		return fmt.Errorf("invalid host name %q", host)
 	}
 	return nil
+}
+
+func u2fRegistrationArgs(username, hostname string) ([]string, error) {
+	if strings.TrimSpace(username) == "" {
+		return nil, fmt.Errorf("username cannot be empty")
+	}
+	if err := validateHostName(hostname); err != nil {
+		return nil, err
+	}
+
+	origin := "pam://" + hostname
+	return []string{"-u", username, "-o", origin, "-i", origin}, nil
 }
 
 func discoverHosts(repoDir string) ([]string, error) {

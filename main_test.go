@@ -221,3 +221,52 @@ func TestValidateMasterPassphrase(t *testing.T) {
 		}
 	}
 }
+
+func TestU2FRegistrationArgsMatchHostPAMOrigin(t *testing.T) {
+	tests := []struct {
+		name     string
+		username string
+		hostname string
+		want     []string
+	}{
+		{
+			name:     "desktop host",
+			username: "alice",
+			hostname: "pc-th",
+			want:     []string{"-u", "alice", "-o", "pam://pc-th", "-i", "pam://pc-th"},
+		},
+		{
+			name:     "laptop host",
+			username: "bob",
+			hostname: "lp-lecoo",
+			want:     []string{"-u", "bob", "-o", "pam://lp-lecoo", "-i", "pam://lp-lecoo"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := u2fRegistrationArgs(tt.username, tt.hostname)
+			if err != nil {
+				t.Fatalf("u2fRegistrationArgs returned error: %v", err)
+			}
+			if strings.Join(got, "\\x00") != strings.Join(tt.want, "\\x00") {
+				t.Fatalf("expected args %q, got %q", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestU2FRegistrationArgsRejectInvalidInput(t *testing.T) {
+	for _, tt := range []struct {
+		username string
+		hostname string
+	}{
+		{username: "", hostname: "pc-th"},
+		{username: "alice", hostname: "../pc-th"},
+		{username: "alice", hostname: ""},
+	} {
+		if _, err := u2fRegistrationArgs(tt.username, tt.hostname); err == nil {
+			t.Fatalf("expected invalid username/hostname %q/%q to be rejected", tt.username, tt.hostname)
+		}
+	}
+}

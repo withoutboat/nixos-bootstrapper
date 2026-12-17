@@ -944,18 +944,31 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				}
 			}
 
-			// Refresh only Home Manager immediately before installation. This keeps
-			// every other flake input pinned while ensuring the module options used
-			// by nix-home are available to the deployment evaluation.
+			// Use an explicit path flake reference. Invoking Nix from inside a Git
+			// checkout makes it treat the flake as git+file; for a dirty tree Nix
+			// deliberately refuses to write the modified lock file.
 			lockStarted := time.Now()
-			lockCmd := exec.Command("nix", homeManagerLockUpdateArgs()...)
+			lockPath := filepath.Join(m.nixCoreDir, "flake.lock")
+			previousHomeManagerRev, err := homeManagerLockedRevision(lockPath)
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to read Home Manager revision before lock update: %w", err)}
+			}
+			lockCmd := exec.Command("nix", homeManagerLockUpdateArgs(m.nixCoreDir)...)
 			lockCmd.Dir = m.nixCoreDir
 			lockCmd.Env = append(os.Environ(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			lockOutput, err := lockCmd.CombinedOutput()
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("[NIX] Home Manager lock update output:\n%s", strings.TrimSpace(string(lockOutput))))
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to update Home Manager flake lock before installation: %w\nOutput: %s", err, strings.TrimSpace(string(lockOutput)))}
 			}
-			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Updated Home Manager flake lock in %s", time.Since(lockStarted).Round(time.Millisecond)))
+			updatedHomeManagerRev, err := homeManagerLockedRevision(lockPath)
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to verify Home Manager revision after lock update: %w", err)}
+			}
+			if homeManagerLockWriteWasSkipped(string(lockOutput)) {
+				return errMsg{err: fmt.Errorf("Nix refused to write the updated Home Manager flake.lock; refusing to continue installation. Nix output: %s", strings.TrimSpace(string(lockOutput)))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Updated Home Manager flake lock from %s to %s in %s", previousHomeManagerRev, updatedHomeManagerRev, time.Since(lockStarted).Round(time.Millisecond)))
 
 			if err := os.MkdirAll(userHomeDir, 0755); err != nil {
 				return errMsg{err: fmt.Errorf("failed to create target user home: %w", err)}
@@ -1263,8 +1276,35 @@ func getEFIPartitions(crashLogPath string) []string {
 	return partitions
 }
 
-func homeManagerLockUpdateArgs() []string {
-	return []string{"flake", "lock", "--update-input", "home-manager"}
+func homeManagerLockUpdateArgs(flakeDir string) []string {
+	return []string{"flake", "lock", "--update-input", "home-manager", "path:" + flakeDir}
+}
+
+func homeManagerLockWriteWasSkipped(output string) bool {
+	return strings.Contains(strings.ToLower(output), "not writing modified lock file")
+}
+
+func homeManagerLockedRevision(lockPath string) (string, error) {
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", lockPath, err)
+	}
+
+	var lock struct {
+		Nodes map[string]struct {
+			Locked struct {
+				Rev string `json:"rev"`
+			} `json:"locked"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return "", fmt.Errorf("decode %s: %w", lockPath, err)
+	}
+	homeManager, ok := lock.Nodes["home-manager"]
+	if !ok || homeManager.Locked.Rev == "" {
+		return "", fmt.Errorf("%s has no locked Home Manager revision", lockPath)
+	}
+	return homeManager.Locked.Rev, nil
 }
 
 func validateHostName(host string) error {

@@ -16,6 +16,15 @@ func TestHomeManagerLockUpdateArgsUseExplicitPathFlake(t *testing.T) {
 	}
 }
 
+func TestHomeManagerLockWriteWasSkipped(t *testing.T) {
+	if !homeManagerLockWriteWasSkipped("warning: not writing modified lock file of flake") {
+		t.Fatal("expected Nix lock write warning to be detected")
+	}
+	if homeManagerLockWriteWasSkipped("updated input 'home-manager'") {
+		t.Fatal("did not expect successful lock update output to be rejected")
+	}
+}
+
 func TestHomeManagerLockedRevision(t *testing.T) {
 	lockPath := filepath.Join(t.TempDir(), "flake.lock")
 	content := `{"nodes":{"home-manager":{"locked":{"rev":"abc123"}}}}`

@@ -944,6 +944,19 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				}
 			}
 
+			// Refresh only Home Manager immediately before installation. This keeps
+			// every other flake input pinned while ensuring the module options used
+			// by nix-home are available to the deployment evaluation.
+			lockStarted := time.Now()
+			lockCmd := exec.Command("nix", homeManagerLockUpdateArgs()...)
+			lockCmd.Dir = m.nixCoreDir
+			lockCmd.Env = append(os.Environ(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
+			lockOutput, err := lockCmd.CombinedOutput()
+			if err != nil {
+				return errMsg{err: fmt.Errorf("failed to update Home Manager flake lock before installation: %w\nOutput: %s", err, strings.TrimSpace(string(lockOutput)))}
+			}
+			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Updated Home Manager flake lock in %s", time.Since(lockStarted).Round(time.Millisecond)))
+
 			if err := os.MkdirAll(userHomeDir, 0755); err != nil {
 				return errMsg{err: fmt.Errorf("failed to create target user home: %w", err)}
 			}
@@ -1248,6 +1261,10 @@ func getEFIPartitions(crashLogPath string) []string {
 	}
 	appendCrashLog(crashLogPath, fmt.Sprintf("[EFI] Detected %d EFI System Partition(s).", len(partitions)))
 	return partitions
+}
+
+func homeManagerLockUpdateArgs() []string {
+	return []string{"flake", "lock", "--update-input", "home-manager"}
 }
 
 func validateHostName(host string) error {

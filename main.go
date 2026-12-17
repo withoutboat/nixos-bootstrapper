@@ -142,7 +142,6 @@ func initialModel(restored hotReloadState) model {
 			{name: "Generate transient age key", log: "Pending..."},
 			{name: "Generate runtime hardware configuration", log: "Pending..."},
 			{name: "Commit deployment configuration", log: "Pending..."},
-			{name: "Provision YubiKey challenge-response", log: "Pending..."},
 			{name: "Partition and mount target disk", log: "Pending..."},
 			{name: "Install NixOS and persist workspace", log: "Pending..."},
 		},
@@ -442,7 +441,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			appendCrashLog(m.crashLogPath, "✅ LUKS2 metadata contains a systemd-fido2 token; PIN and user-presence requirements were requested.")
 			m.addLog("✅ YubiKey FIDO2 credential enrolled and verified in LUKS2 metadata.")
-			return m, func() tea.Msg { return stepCompleteMsg(6) }
+			return m, func() tea.Msg { return stepCompleteMsg(5) }
 		case installCompletedMsg:
 			m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
 			return m, m.finishInstallCmd(msg.homeDir)
@@ -754,7 +753,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
 			}
 			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
-		case 6:
+		case 5:
 			// Encryption is a hard installation invariant. Validate again here,
 			// immediately before the first destructive operation, so no alternate
 			// state transition can wipe or install to an unencrypted target.
@@ -880,12 +879,6 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: err}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 5:
-			out, err := exec.Command("ykman", "otp", "chalresp", "--generate", "2", "-f").CombinedOutput()
-			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to program hardware token slots: %v\nOutput: %s", err, string(out))}
-			}
-			return stepCompleteMsg(stepIdx)
 		case 3:
 			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
@@ -928,7 +921,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed writing host configuration %s: %w", hostPaths.Configuration, err)}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 7:
+		case 6:
 			// Re-verify the live mapper and /mnt mount immediately before any
 			// target writes and before invoking nixos-install.
 			if err := verifyEncryptedMount(); err != nil {
@@ -1078,7 +1071,7 @@ func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 		if m.nixCoreDir != "" {
 			_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
 		}
-		return stepCompleteMsg(7)
+		return stepCompleteMsg(6)
 	}
 }
 

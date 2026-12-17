@@ -81,26 +81,9 @@ Before touching the target disk, the bootstrapper performs one Nix preflight che
 
 The complete system closure is built only once, by `nixos-install`. This avoids duplicating the expensive build during preflight. Third-party inputs remain pinned; the first-party repositories are supplied through local `--override-input` paths.
 
-The same checks can be rerun without starting an installation, provided the workspace, generated host files, and transient age key are still present in the current Live ISO session:
-
-```bash
-nixos-bootstrapper --check <host>
-```
-
-This command does not partition disks or install NixOS.
 4. Confirm installation and wait for completion.
 
 ⚠️ The selected target disk is erased during installation.
-
-## Non-destructive Nix preflight
-
-The installer automatically evaluates the selected host's system derivation before any disk operation. The full system closure is built later by `nixos-install`. To rerun the non-destructive evaluation check manually in the same Live ISO session after the host configuration and `/tmp/age.key` have been generated:
-
-```bash
-nixos-bootstrapper --check <host>
-```
-
-The command expects the workspace at `/root/nix/nix-core` and the first-party repositories under `/root/nix/`. It never partitions, formats, mounts, or installs to the target disk.
 
 ## Build and test (Go)
 

@@ -965,8 +965,8 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to verify Home Manager revision after lock update: %w", err)}
 			}
-			if updatedHomeManagerRev == previousHomeManagerRev {
-				return errMsg{err: fmt.Errorf("Home Manager lock update did not change flake.lock (revision remains %s); refusing to continue installation. Nix output: %s", previousHomeManagerRev, strings.TrimSpace(string(lockOutput)))}
+			if homeManagerLockWriteWasSkipped(string(lockOutput)) {
+				return errMsg{err: fmt.Errorf("Nix refused to write the updated Home Manager flake.lock; refusing to continue installation. Nix output: %s", strings.TrimSpace(string(lockOutput)))}
 			}
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Updated Home Manager flake lock from %s to %s in %s", previousHomeManagerRev, updatedHomeManagerRev, time.Since(lockStarted).Round(time.Millisecond)))
 
@@ -1278,6 +1278,10 @@ func getEFIPartitions(crashLogPath string) []string {
 
 func homeManagerLockUpdateArgs(flakeDir string) []string {
 	return []string{"flake", "lock", "--update-input", "home-manager", "path:" + flakeDir}
+}
+
+func homeManagerLockWriteWasSkipped(output string) bool {
+	return strings.Contains(strings.ToLower(output), "not writing modified lock file")
 }
 
 func homeManagerLockedRevision(lockPath string) (string, error) {

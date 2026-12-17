@@ -8,11 +8,36 @@ import (
 	"testing"
 )
 
-func TestHomeManagerLockUpdateArgsOnlyUpdateHomeManager(t *testing.T) {
-	got := homeManagerLockUpdateArgs()
-	want := []string{"flake", "lock", "--update-input", "home-manager"}
+func TestHomeManagerLockUpdateArgsUseExplicitPathFlake(t *testing.T) {
+	got := homeManagerLockUpdateArgs("/root/nix/nix-core")
+	want := []string{"flake", "lock", "--update-input", "home-manager", "path:/root/nix/nix-core"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
-		t.Fatalf("expected Home Manager-only lock update args %q, got %q", want, got)
+		t.Fatalf("expected explicit path flake and Home Manager-only update args %q, got %q", want, got)
+	}
+}
+
+func TestHomeManagerLockedRevision(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "flake.lock")
+	content := `{"nodes":{"home-manager":{"locked":{"rev":"abc123"}}}}`
+	if err := os.WriteFile(lockPath, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := homeManagerLockedRevision(lockPath)
+	if err != nil {
+		t.Fatalf("homeManagerLockedRevision returned error: %v", err)
+	}
+	if got != "abc123" {
+		t.Fatalf("expected Home Manager revision abc123, got %q", got)
+	}
+}
+
+func TestHomeManagerLockedRevisionRejectsMissingInput(t *testing.T) {
+	lockPath := filepath.Join(t.TempDir(), "flake.lock")
+	if err := os.WriteFile(lockPath, []byte(`{"nodes":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := homeManagerLockedRevision(lockPath); err == nil {
+		t.Fatal("expected missing Home Manager input to be rejected")
 	}
 }
 

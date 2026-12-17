@@ -75,12 +75,6 @@ The bootstrapper clones `nix-core` after connecting to Wi-Fi, lists its host dir
 
 After cloning the first-party repositories and selecting a host, the bootstrapper generates hardware/kernel details with `nixos-generate-config --no-filesystems`, then adds the planned target layout explicitly: encrypted ext4 root at `/dev/mapper/cryptroot` and EFI at `/efi`. For an existing EFI partition its UUID is resolved before installation; for a newly created partition the stable GPT partlabel is used. The partitioner mounts EFI at `/mnt/efi` in both cases, matching the host profiles. This avoids accidentally capturing the Live ISO's mounted filesystems in the target configuration.
 
-Before touching the target disk, the bootstrapper performs one Nix preflight check against the exact local workspace and the same first-party input overrides used for installation:
-
-- `nix eval ...system.build.toplevel.drvPath --no-write-lock-file --show-trace` — evaluates the selected host's final system derivation without building its system closure or walking unrelated flake outputs.
-
-The complete system closure is built only once, by `nixos-install`. This avoids duplicating the expensive build during preflight. Third-party inputs remain pinned; the first-party repositories are supplied through local `--override-input` paths.
-
 4. Confirm installation and wait for completion.
 
 ⚠️ The selected target disk is erased during installation.

@@ -953,7 +953,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			lockCmd.Env = append(os.Environ(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			lockOutput, err := lockCmd.CombinedOutput()
 			if err != nil {
-				return errMsg{err: fmt.Errorf("failed to update Home Manager flake lock before installation: %w\\nOutput: %s", err, strings.TrimSpace(string(lockOutput)))}
+				return errMsg{err: fmt.Errorf("failed to update Home Manager flake lock before installation: %w\nOutput: %s", err, strings.TrimSpace(string(lockOutput)))}
 			}
 			appendCrashLog(m.crashLogPath, fmt.Sprintf("⏱ Updated Home Manager flake lock in %s", time.Since(lockStarted).Round(time.Millisecond)))
 

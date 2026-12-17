@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"golang.org/x/crypto/argon2"
 )
 
 var Version = "dev"
@@ -85,7 +83,6 @@ type model struct {
 	textInput     textinput.Model
 	username      string
 	masterPhrase  string
-	yubiSerial    string
 	done          bool
 	err           error
 	logs          []string
@@ -138,8 +135,7 @@ func initialModel(restored hotReloadState) model {
 		selectedHost: 0,
 		steps: []installStep{
 			{name: "Prepare workspace and clone repositories", log: "Pending..."},
-			{name: "Validate YubiKey and extract serial", log: "Pending..."},
-			{name: "Generate transient age key", log: "Pending..."},
+			{name: "Validate YubiKey availability", log: "Pending..."},
 			{name: "Generate runtime hardware configuration", log: "Pending..."},
 			{name: "Commit deployment configuration", log: "Pending..."},
 			{name: "Partition and mount target disk", log: "Pending..."},
@@ -441,7 +437,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			appendCrashLog(m.crashLogPath, "✅ LUKS2 metadata contains a systemd-fido2 token; PIN and user-presence requirements were requested.")
 			m.addLog("✅ YubiKey FIDO2 credential enrolled and verified in LUKS2 metadata.")
-			return m, func() tea.Msg { return stepCompleteMsg(5) }
+			return m, func() tea.Msg { return stepCompleteMsg(4) }
 		case installCompletedMsg:
 			m.addLog("⏳ Awaiting YubiKey touch to generate U2F mapping...")
 			return m, m.finishInstallCmd(msg.homeDir)
@@ -753,7 +749,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed to discover hosts in nix-core: %w", err)}
 			}
 			return hostsLoadedMsg{repoDir: repoDir, hosts: hosts}
-		case 5:
+		case 4:
 			// Encryption is a hard installation invariant. Validate again here,
 			// immediately before the first destructive operation, so no alternate
 			// state transition can wipe or install to an unencrypted target.
@@ -848,38 +844,19 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 			appendCrashLog(m.crashLogPath, "🔐 Enrolling YubiKey FIDO2 credential into LUKS2 metadata; PIN and physical presence are required.")
 			return yubiEnrollRequestMsg{cmd: enrollCmd, passFile: passFile, device: rootPart}
 		case 1:
-			cmd := exec.Command("ykman", "list")
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				return errMsg{err: fmt.Errorf("hardware token authentication missing: %v\nOutput: %s", err, string(out))}
-			}
-			fields := strings.Fields(string(out))
-			for i, field := range fields {
-				if field == "Serial:" && i+1 < len(fields) {
-					m.yubiSerial = fields[i+1]
-				}
-			}
-			if m.yubiSerial == "" {
-				return errMsg{err: fmt.Errorf("failed to extract YubiKey serial from ykman output: %q", strings.TrimSpace(string(out)))}
+			out, err := exec.Command("ykman", "list").CombinedOutput()
+			if err != nil || len(bytes.TrimSpace(out)) == 0 {
+				return errMsg{err: fmt.Errorf("YubiKey is not detected or is inaccessible: %v\nOutput: %s", err, strings.TrimSpace(string(out)))}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 2:
-			salt := []byte("yubikey-salt-" + m.yubiSerial)
-			rawKey := argon2.IDKey([]byte(m.masterPhrase), salt, 3, 64*1024, 4, 64)
-			hashed := sha256.Sum256(rawKey)
-			ageKeyContent := fmt.Sprintf("# Transient System Deployment Key\nAGE-SECRET-KEY-1%x\n", hashed)
-			if err := os.WriteFile("/tmp/age.key", []byte(ageKeyContent), 0600); err != nil {
-				return errMsg{err: fmt.Errorf("failed to drop transient age target into RAM sandbox: %v", err)}
-			}
-			return stepCompleteMsg(stepIdx)
-		case 4:
+		case 3:
 			// Commit the generated host configuration without running a separate
 			// Nix evaluation. nixos-install evaluates and builds the system once.
 			if err := commitDeploymentConfiguration(m.nixCoreDir, m.hosts[m.selectedHost]); err != nil {
 				return errMsg{err: err}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 3:
+		case 2:
 			hostPaths, err := ensureHostPaths(m.nixCoreDir, m.hosts[m.selectedHost])
 			if err != nil {
 				return errMsg{err: err}
@@ -921,7 +898,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				return errMsg{err: fmt.Errorf("failed writing host configuration %s: %w", hostPaths.Configuration, err)}
 			}
 			return stepCompleteMsg(stepIdx)
-		case 6:
+		case 5:
 			// Re-verify the live mapper and /mnt mount immediately before any
 			// target writes and before invoking nixos-install.
 			if err := verifyEncryptedMount(); err != nil {
@@ -994,7 +971,7 @@ func (m *model) runStep(stepIdx int) tea.Cmd {
 				"--override-input", "nix-home/nix-hyprland", "path:/root/nix/nix-hyprland",
 				"--no-root-passwd")
 			cmd.Dir = m.nixCoreDir
-			cmd.Env = append(os.Environ(), "SOPS_AGE_KEY_FILE=/tmp/age.key", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=safe.directory", "GIT_CONFIG_VALUE_0=*")
 			stdout, err := cmd.StdoutPipe()
 			if err != nil {
 				return errMsg{err: fmt.Errorf("failed to init log stream pipe: %v", err)}
@@ -1071,7 +1048,7 @@ func (m model) finishInstallCmd(homeDir string) tea.Cmd {
 		if m.nixCoreDir != "" {
 			_ = os.RemoveAll(filepath.Dir(m.nixCoreDir))
 		}
-		return stepCompleteMsg(6)
+		return stepCompleteMsg(5)
 	}
 }
 

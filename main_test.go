@@ -8,6 +8,14 @@ import (
 	"testing"
 )
 
+func TestHomeManagerLockUpdateArgsOnlyUpdateHomeManager(t *testing.T) {
+	got := homeManagerLockUpdateArgs()
+	want := []string{"flake", "lock", "--update-input", "home-manager"}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("expected Home Manager-only lock update args %q, got %q", want, got)
+	}
+}
+
 func TestParseCryptsetupDevice(t *testing.T) {
 	status := " /dev/mapper/cryptroot is active.\n  type:    LUKS2\n  device:  /dev/nvme0n1p2\n"
 	got, err := parseCryptsetupDevice(status)
